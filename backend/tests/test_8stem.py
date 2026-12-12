@@ -123,6 +123,7 @@ def pipeline():
     results.append(check("9 stems described, layers 1 to 9",
                          [s["layer"] for s in out["stems8"]] == list(range(1, 10))))
     mp3s = glob.glob(os.path.join(_BACKEND, "outputs", "spatial", "t8test_*_binaural.mp3"))
+    mp3s = [p for p in mp3s if not p.endswith("_motion_binaural.mp3")]
     active = [s for s in out["stems8"] if s["active"]]
     results.append(check("one binaural file per active stem", len(mp3s) == len(active),
                          "%d files, %d active stems" % (len(mp3s), len(active))))

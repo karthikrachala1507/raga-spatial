@@ -12,6 +12,41 @@ OUTPUT_DIR   = os.path.join(os.path.dirname(os.path.dirname(__file__)), "outputs
 TARGET_SR    = 44100
 
 
+def diffuse_field_eq(hrir_left, hrir_right, sr, n_fft=2048):
+    """
+    Remove the colour all directions of the HRTF set share (ear canal and pinna
+    resonances, the measurement speaker), which the listener's own ears add again.
+    Without this the render sounds thin and bright. Differences between
+    directions, which carry the position, are unchanged.
+    """
+    L = np.fft.rfft(hrir_left, n_fft, axis=1)
+    R = np.fft.rfft(hrir_right, n_fft, axis=1)
+    power = np.mean(np.abs(L) ** 2 + np.abs(R) ** 2, axis=0) / 2.0
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+
+    smooth = np.empty_like(power)                              # third-octave average
+    for i, f in enumerate(freqs):
+        a = np.searchsorted(freqs, f / 1.122)
+        b = max(np.searchsorted(freqs, f * 1.122), a + 1)
+        smooth[i] = power[a:b].mean()
+    reference = np.exp(np.mean(np.log(smooth[(freqs > 300) & (freqs < 1000)] + 1e-20)))
+    gain_db = -10.0 * np.log10(smooth / reference + 1e-20)
+    gain_db[freqs < 150] = gain_db[np.searchsorted(freqs, 150)]
+    gain_db[freqs > 16000] = gain_db[np.searchsorted(freqs, 16000)]
+    gain = 10.0 ** (np.clip(gain_db, -15.0, 12.0) / 20.0)
+
+    # minimum-phase filter with that magnitude (no pre-echo)
+    cep = np.fft.irfft(np.log(gain), n_fft)
+    cep[1:n_fft // 2] *= 2.0
+    cep[n_fft // 2 + 1:] = 0.0
+    eq = np.exp(np.fft.rfft(cep, n_fft))
+
+    taps = hrir_left.shape[1]
+    out_l = np.fft.irfft(L * eq, n_fft, axis=1)[:, :taps].astype(np.float32)
+    out_r = np.fft.irfft(R * eq, n_fft, axis=1)[:, :taps].astype(np.float32)
+    return out_l, out_r
+
+
 def load_sofa(sofa_path=None):
     if sofa_path is None:
         sofa_path = SOFA_FILE
@@ -31,6 +66,7 @@ def load_sofa(sofa_path=None):
         elevations = positions[:, 1].astype(np.float32)
         hrir_left  = data[:, 0, :].astype(np.float32)
         hrir_right = data[:, 1, :].astype(np.float32)
+        hrir_left, hrir_right = diffuse_field_eq(hrir_left, hrir_right, sr)
 
         print("[HRTF] Loaded " + str(len(azimuths)) + " HRIRs"
               + " | SR: " + str(sr) + "Hz"
@@ -171,8 +207,8 @@ def distance_params(distance):
     d = float(min(max(distance, 0.0), 1.0))
     return {
         "gain":       1.0 / (1.0 + d * 4.0),
-        "cutoff_hz":  18000.0 - d * 12000.0,
-        "reverb_mix": d * 0.3,
+        "cutoff_hz":  18000.0 - d * 6000.0,
+        "reverb_mix": d * 0.22,
     }
 
 

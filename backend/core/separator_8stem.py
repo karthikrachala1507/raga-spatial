@@ -46,6 +46,16 @@ MODEL_CANDIDATES = [
     os.path.join(paths.CHECKPOINTS_DIR, "separator_v3_best.pt"),
 ]
 
+# Flute and other winds: v8 was not good enough to replace v5 overall, but it
+# hears a solo flute much better. Only its wind estimate is borrowed. Measured
+# on real flute over real backing: wind SI-SDR 14.3 -> about 16 dB, time the flute
+# drops out of its stem 4% -> under 1%, and no violin or silence taken for wind.
+WIND_CANDIDATES = [
+    os.path.join(paths.APP_MODELS_DIR, "separator_v8_best.pt"),
+    os.path.join(paths.CHECKPOINTS_DIR, "separator_v8_best.pt"),
+]
+WIND_GAIN   = 2.0
+
 MODEL_SR    = 16000
 CHUNK       = MODEL_SR * 10        # the model was trained on 10 s chunks
 CHUNK_HOP   = MODEL_SR * 8         # 2 s overlap between chunks
@@ -85,8 +95,14 @@ def pick_device():
     return "cpu"
 
 
-def load_model(device):
-    path = find_model()
+def find_wind_model():
+    if os.environ.get("RAGA_SEP8_MODEL"):          # a chosen model is used on its own
+        return None
+    return next((p for p in WIND_CANDIDATES if os.path.exists(p)), None)
+
+
+def load_model(device, path=None):
+    path = path or find_model()
     if path is None:
         raise FileNotFoundError("No 8-stem model found (separator_v3_best.pt)")
     key = (path, os.path.getmtime(path), device)
@@ -102,7 +118,8 @@ def load_model(device):
     model = model.to(device).eval()
     epoch = int(ckpt.get("epoch", -1)) + 1
     print("[Separator8] Loaded " + path + " (epoch " + str(epoch) + ") on " + device.upper())
-    _MODEL_CACHE.clear()
+    if len(_MODEL_CACHE) >= 2:
+        _MODEL_CACHE.clear()
     model.categories = cats
     _MODEL_CACHE[key] = (model, epoch)
     return model, epoch
@@ -204,6 +221,25 @@ def _load_mono(path, sr, n):
     return np.pad(audio, (0, max(0, n - len(audio))))[:n]
 
 
+def stereo_sides(audio_path, sr, separation):
+    """
+    The stereo ambience of each stem: the separator's masks applied to (L-R)/2 of
+    the original. The mono stems carry (L+R)/2, so together they give back the
+    recording's width instead of losing it in the downmix.
+    """
+    from core import audio_io
+    x, _ = audio_io.load(audio_path, sr, mono=False)
+    if x.ndim == 1:
+        return {}
+    n = len(separation["audio"][next(iter(separation["audio"]))])
+    side = ((x[0] - x[1]) * 0.5).astype(np.float32)[:n]
+    side = np.pad(side, (0, n - len(side)))
+    if float(np.abs(side).max()) < 1e-4:
+        return {}
+    stems, _ = fullband_stems(side, separation["estimates_16k"], sr)
+    return {name: stems[i] for i, name in enumerate(separation["names"])}
+
+
 def separate_8stems(audio, sr, job_id, vocals_path=None, instrumental_path=None,
                     progress=None):
     """
@@ -234,6 +270,15 @@ def separate_8stems(audio, sr, job_id, vocals_path=None, instrumental_path=None,
           + " | " + str(round(n / sr, 1)) + "s | device " + device.upper())
     source_16k = soxr.resample(source, sr, MODEL_SR).astype(np.float32)
     estimates  = infer_16k(model, source_16k, device, progress)
+    wind_path = find_wind_model()
+    if wind_path and "wind" in names and wind_path != find_model():
+        try:
+            helper, _ = load_model(device, wind_path)
+            extra = infer_16k(helper, source_16k, device)
+            estimates[model.categories.index("wind")] = \
+                WIND_GAIN * extra[helper.categories.index("wind")]
+        except Exception as e:
+            print("[Separator8] Wind helper not used (" + str(e) + ")")
     keep       = [model.categories.index(c) for c in names]
     stems, shares = fullband_stems(source, estimates[keep], sr)
 

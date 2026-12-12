@@ -10,11 +10,14 @@
 import os
 import sys
 import time
+import socket
 import subprocess
 import requests
 
 _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PORT = 8791
+with socket.socket() as _s:              # a free port: a fixed one can belong to another app
+    _s.bind(("127.0.0.1", 0))
+    PORT = _s.getsockname()[1]
 BASE = "http://127.0.0.1:%d/api" % PORT
 results = []
 

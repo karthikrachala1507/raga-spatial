@@ -24,7 +24,7 @@ STEM_LABEL_MAP = {
 }
 
 
-def run_full_pipeline(audio_path, job_id, progress_callback=None, motion=False):
+def run_full_pipeline(audio_path, job_id, progress_callback=None, motion=None):
     """
     Run the complete Raga Spatial pipeline on a song.
 
@@ -277,7 +277,7 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
     _progress(3, "Detection done [" + str(round(time.time()-t, 1)) + "s]")
 
     # Step 4: motion on the melodic stems
-    _progress(4, "Measuring real stereo motion..." if motion else "Motion is off (optional feature)")
+    _progress(4, "Motion switched off" if motion is False else "Looking for passages that want motion...")
     t = time.time()
     from core.preprocess import extract_chroma, detect_onsets
     from core.motion import detect_motion_events, summarise_motion
@@ -285,15 +285,20 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
     motion_events  = []
     plan = spatial_8stem.plan_layout(active)
     real_traj, real_moving, real_report = {}, {}, {}
-    if motion:
-        # Motion follows what the original stereo recording really does (core/real_motion.py)
+    sides = {}
+    try:
+        sides = separator_8stem.stereo_sides(audio_path, sr, sep)
+    except Exception as e:
+        print("[Pipeline] Stereo ambience not available (" + str(e) + ")")
+    if motion is not False:
+        # core/real_motion.py decides if, where and how this song moves
         try:
             from core import real_motion
             labels = {n: (stem_instruments[n][0]["label"] if stem_instruments[n] else STEM_LAYOUT[n]["label"])
                       for n in STEM_ORDER}
             motion_events, real_traj, real_moving, real_report = real_motion.detect_real_motion(
                 audio_path, sr, sep, duration_sec, plan, levels, labels,
-                spatial_8stem.TRAJECTORY_RES_SEC)
+                spatial_8stem.TRAJECTORY_RES_SEC, sides=sides)
             for ev in motion_events:
                 events_by_stem.setdefault(ev["stem"], []).append(ev)
             print("[Pipeline] Real motion check: " + str(real_report))
@@ -322,9 +327,9 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
     # Step 6: binaural rendering
     _progress(6, "Rendering binaural audio (HRTF + depth)...")
     t = time.time()
-    spatial_wav, binaural_paths = spatial_8stem.render_stems(
+    spatial_wav, binaural_paths, motion_wav, motion_paths = spatial_8stem.render_stems(
         stems, sr, job_id, trajectories, levels,
-        progress=lambda msg: _progress(6, msg), plan=plan)
+        progress=lambda msg: _progress(6, msg), plan=plan, sides=sides)
     _progress(6, "HRTF render done [" + str(round(time.time()-t, 1)) + "s]")
 
     # Step 7: export
@@ -347,6 +352,7 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
             "envelope":     lv["envelope"],
             "instruments":  stem_instruments[name],
             "motion_count": len(events_by_stem.get(name, [])),
+            "has_motion":   name in motion_paths,
             "trajectory":   ([round(float(a), 1) for a in trajectories[name][::env_step]]
                              if name in trajectories else None),
         })
@@ -394,6 +400,14 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
         "spatial_wav":       spatial_wav,
         "detection_summary": detection_summary,
         "motion_summary":    motion_summary,
+        "motion": {
+            "available":   motion_wav is not None,
+            "recommended": motion_wav is not None,
+            "spatial_wav": motion_wav,
+            "reason":      (str(len(motion_events)) + " passages where an instrument leads the music"
+                            if motion_events else
+                            "no passage where an instrument leads with a moving tune, so everything stays still"),
+        },
         "motion_events": [
             {
                 "start_sec":           ev["start_sec"],

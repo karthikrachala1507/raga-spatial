@@ -103,10 +103,12 @@ function TimelineBar({ motionEvents, duration, currentTime }) {
         }} />
       </div>
       <div className="timeline-legend">
-        {motionEvents.some((ev) => ev.spatial_motion === "original_pan")
+        {motionEvents.some((ev) => ev.type === "lead phrase")
+          ? <span style={{color:"#34D399"}}>● an instrument leading the music, moving with its tune</span>
+          : motionEvents.some((ev) => ev.spatial_motion === "original_pan")
           ? <span style={{color:"#34D399"}}>● movement measured in the original stereo</span>
           : motionEvents.length === 0
-            ? <span>No movement (switched off, or none found in the original)</span>
+            ? <span>No movement (switched off, or this song does not need it)</span>
             : <>
                 <span style={{color:"#F59E0B"}}>● circular</span>
                 <span style={{color:"#60A5FA"}}>● right→left</span>
@@ -151,7 +153,7 @@ export default function App() {
   const [currentTime,  setCurrentTime]  = useState(0)
   const [instruments,  setInstruments]  = useState([])
   const [dragging,     setDragging]     = useState(false)
-  const [motionOn,     setMotionOn]     = useState(false)
+  const [motionOn,     setMotionOn]     = useState(true)
   const audioRef  = useRef(null)
   const pollRef   = useRef(null)
   const timelineRef = useRef(null)
@@ -172,7 +174,6 @@ export default function App() {
     if (!file) return
     const form = new FormData()
     form.append("file", file)
-    form.append("motion", motionOn ? "true" : "false")
     setStatus("uploading"); setProgress(5); setMessage("Uploading...")
     try {
       const res = await axios.post(API + "/upload", form)
@@ -222,6 +223,8 @@ export default function App() {
     try {
       const res = await axios.get(API + "/result/" + jid)
       setResult(res.data)
+      // the pipeline says whether this song wants motion; the switch overrides it
+      setMotionOn(res.data.motion ? res.data.motion.recommended : true)
       // keep the job in the address bar so a page reload shows it again
       window.history.replaceState(null, "", "?job=" + jid)
       if (res.data.spatial_timeline && res.data.spatial_timeline.length > 0) {
@@ -254,7 +257,7 @@ export default function App() {
 
   // ── Download ──────────────────────────────────────────────────────────────
   const handleDownload = () => {
-    window.open(API + "/download/" + jobId)
+    window.open(API + "/download/" + jobId + (motionOn && result?.motion?.available ? "?motion=true" : ""))
   }
 
   const handleReset = () => {
@@ -291,10 +294,6 @@ export default function App() {
               <>
                 <div className="drop-filename">{file.name}</div>
                 <div className="drop-size">{(file.size / 1024 / 1024).toFixed(1)} MB</div>
-                <label className="motion-toggle" style={{ display: "flex", gap: 8, alignItems: "center", margin: "8px 0", cursor: "pointer" }}>
-                  <input type="checkbox" checked={motionOn} onChange={(e) => setMotionOn(e.target.checked)} />
-                  Moving instruments (experimental, off by default)
-                </label>
                 <button className="btn-primary" onClick={handleUpload}>
                   Process Song →
                 </button>
@@ -347,7 +346,10 @@ export default function App() {
         )}
 
         {/* Results */}
-        {status === "complete" && result && (
+        {status === "complete" && result && (() => {
+          const events = motionOn ? (result.motion_events || []) : []
+          const summary = motionOn ? result.motion_summary : null
+          return (
           <div className="results">
             {/* Song info strip */}
             <div className="info-strip">
@@ -361,15 +363,15 @@ export default function App() {
               </div>
               <div className="info-item">
                 <span className="info-label">Motion events</span>
-                <span className="info-val">{result.motion_summary?.total_events}</span>
+                <span className="info-val">{summary?.total_events || 0}</span>
               </div>
               <div className="info-item">
                 <span className="info-label">Motion coverage</span>
-                <span className="info-val">{result.motion_summary?.motion_coverage_pct}%</span>
+                <span className="info-val">{summary?.motion_coverage_pct || 0}%</span>
               </div>
               <div className="info-item">
                 <span className="info-label">Dominant instrument</span>
-                <span className="info-val">{result.motion_summary?.total_events ? result.motion_summary.dominant_instrument : "none"}</span>
+                <span className="info-val">{summary?.total_events ? summary.dominant_instrument : "none"}</span>
               </div>
               <div className="info-item">
                 <span className="info-label">Stems</span>
@@ -381,15 +383,29 @@ export default function App() {
               </div>
             </div>
 
+            {result.motion && (
+              <div className="panel" style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+                <button className={motionOn ? "btn-primary" : "btn-ghost"} aria-pressed={motionOn}
+                  disabled={!result.motion.available} onClick={() => setMotionOn((v) => !v)}>
+                  Motion: {motionOn && result.motion.available ? "On" : "Off"}
+                </button>
+                <span className="panel-sub" style={{ margin: 0 }}>
+                  {result.motion.available
+                    ? "Recommended for this song: " + result.motion.reason
+                    : "Not needed for this song: " + result.motion.reason}
+                </span>
+              </div>
+            )}
+
             {/* 8-stem mode: zones with depth layers + live stem mixer */}
             {result.mode === "8-stem" && (
               <>
                 <Stems8View api={API} jobId={jobId} result={result}
-                  onTime={setCurrentTime} />
-                {result.motion_events?.length > 0 && (
+                  onTime={setCurrentTime} motionOn={motionOn} />
+                {events.length > 0 && (
                   <div className="panel">
                     <div className="panel-title">Motion events</div>
-                    {result.motion_events.map((ev, i) => (
+                    {events.map((ev, i) => (
                       <div key={i} className="motion-row">
                         <div className="motion-time">{ev.start_sec}s – {ev.end_sec}s</div>
                         <div className="motion-type">{ev.type}</div>
@@ -434,7 +450,7 @@ export default function App() {
             )}
 
             {/* Timeline */}
-            <TimelineBar motionEvents={result.motion_events}
+            <TimelineBar motionEvents={events}
               duration={result.duration_sec}
               currentTime={currentTime} />
 
@@ -458,7 +474,8 @@ export default function App() {
               </button>
             </div>
           </div>
-        )}
+          )
+        })()}
       </main>
     </div>
   )

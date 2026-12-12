@@ -47,7 +47,7 @@ State on 25 November 2026.
 | Stems | 9, placed by direction and depth, with a live mixer. |
 | Vocals | BS-Roformer (pre-trained), on by default when the GPU has room. |
 | Instruments | Custom model v5. v6, v7 and v8 were trained; none replaced it. |
-| Motion | Optional, off by default; follows movement measured in the original stereo. |
+| Motion | Automatic per song: only passages where an instrument leads; On/Off switch on the result page. |
 | Quality | 76% mean recall on 11 reference songs ([section 9e onward](#9e-real-song-scorecard-and-fine-tunes-v4-to-v6-23-24-november-2026)). Not studio quality. |
 | Training | Nothing is running. |
 
@@ -195,7 +195,7 @@ song
  │ 1. preprocess      load as mono 44.1 kHz, normalise, tempo, beats, onsets
  │ 2. separate        8 stems (see below)
  │ 3. detect          BEATs on each stem: names the instruments inside it
- │ 4. motion          on plucked strings and wind: find melodic runs
+ │ 4. motion          decide if and where an instrument leads and should move
  │ 5. position        each stem gets its direction and depth layer;
  │                    moving stems get a path around the listener
  │ 6. render          distance effect, then HRTF per stem, then sum
@@ -308,9 +308,17 @@ Bass, bowed strings, percussion and folk get a small level trim (+1 to +4 dB)
 so that pushing them back does not thin the mix. Bass gets no low-pass and no
 reverb.
 
-**Motion.** Plucked strings and wind may sweep around the listener during
-melodic runs: left to right, right to left, or a full circle. The detector
-looks at pitch movement (chroma) and note density of that stem.
+**Motion** (`core\real_motion.py`). A flute / wind, plucked, bowed or keys
+stem moves only during a passage where it leads while the voice rests and it
+plays a tune that rises and falls (or the original recording pans it). The
+movement follows that tune. One stem moves at a time, at most 35% of the song,
+and a song with no such passage stays still. The result page has an On/Off
+switch; both versions are rendered, so switching is instant.
+
+**Levels.** Every stem keeps the level it has in the original song (vocals 1 dB
+lower so the backing comes through). Below 180 Hz the sound bypasses the HRTF,
+the HRTF set is diffuse-field equalised, the original stereo ambience is added
+back to each stem, and stems too small to list are merged into a backing stem.
 
 Why 8 category stems and not one per instrument: separating 132 individual
 instruments was judged infeasible on a 6 GB GPU. Instead, each category is
@@ -778,6 +786,22 @@ partly a guess (`truth.json`), so treat differences of a few points as noise.
 Two faults found and fixed on the way: M4A and AAC uploads failed at the first
 step with an empty error message, and in hybrid mode the stems missed the song
 by up to 0.002 where the model heard almost nothing (now 0.0001).
+
+### Listening feedback (12 December 2026)
+
+Complaints: voice too loud, ambience unclear or missing, dips, motion repetitive,
+flute breaking up. Measured on Baitikochi Chuste and Arerey Manasa:
+
+| Measure | Before | After |
+|---|---|---|
+| Energy below 150 Hz (original 35-37%) | 1% | back (50-58%) |
+| Energy above 2 kHz (original 4-6%) | 61-62% | 4-6% |
+| Voice against backing while singing (original 0 and -2 dB) | about +10 dB | within 3 dB of the original |
+| Time with a level dip over 4 dB | 12% and 22% | under 1% |
+| Solo flute drops out of the wind stem (6 test mixes) | 4.4% | under 1% |
+
+The flute gain comes from borrowing only the wind estimate of v8 (times 2).
+No violin and no flute-free mix was mistaken for flute.
 
 ---
 

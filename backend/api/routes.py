@@ -7,7 +7,7 @@ import time
 import json
 import shutil
 import threading
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 router = APIRouter()
@@ -53,7 +53,7 @@ def _update_job(job_id, **kwargs):
             JOBS[job_id].update(kwargs)
 
 
-def _run_pipeline_thread(job_id, audio_path, motion=False):
+def _run_pipeline_thread(job_id, audio_path):
     """Run full pipeline in background thread."""
     try:
         _update_job(job_id, status="running", step=1,
@@ -67,7 +67,6 @@ def _run_pipeline_thread(job_id, audio_path, motion=False):
             audio_path        = audio_path,
             job_id            = job_id,
             progress_callback = progress,
-            motion            = motion,
         )
 
         _update_job(job_id,
@@ -89,7 +88,7 @@ def _run_pipeline_thread(job_id, audio_path, motion=False):
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.post("/upload")
-async def upload_song(file: UploadFile = File(...), motion: bool = Form(False)):
+async def upload_song(file: UploadFile = File(...)):
     """
     Upload a song and start the full Raga Spatial pipeline.
 
@@ -131,7 +130,7 @@ async def upload_song(file: UploadFile = File(...), motion: bool = Form(False)):
     # Start pipeline in background thread
     thread = threading.Thread(
         target = _run_pipeline_thread,
-        args   = (job_id, save_path, motion),
+        args   = (job_id, save_path),
         daemon = True,
     )
     thread.start()
@@ -234,7 +233,7 @@ async def get_result(job_id: str):
 
 
 @router.get("/download/{job_id}")
-async def download_spatial(job_id: str):
+async def download_spatial(job_id: str, motion: bool = False):
     """
     Download the spatial WAV output for a completed job.
     This is the binaural audio - listen with headphones.
@@ -243,7 +242,8 @@ async def download_spatial(job_id: str):
         raise HTTPException(status_code=404,
             detail="No completed job: " + job_id)
 
-    wav_path = os.path.join(SPATIAL_DIR, job_id + "_spatial.wav")
+    name     = job_id + ("_spatial_motion.wav" if motion else "_spatial.wav")
+    wav_path = os.path.join(SPATIAL_DIR, name)
     if not os.path.exists(wav_path):
         raise HTTPException(status_code=404,
             detail="Spatial WAV not found for job: " + job_id)
@@ -251,9 +251,8 @@ async def download_spatial(job_id: str):
     return FileResponse(
         path             = wav_path,
         media_type       = "audio/wav",
-        filename         = job_id + "_spatial.wav",
-        headers          = {"Content-Disposition":
-                            "attachment; filename=" + job_id + "_spatial.wav"}
+        filename         = name,
+        headers          = {"Content-Disposition": "attachment; filename=" + name}
     )
 
 
@@ -283,7 +282,7 @@ async def download_stem(job_id: str, stem_name: str):
 
 
 @router.get("/stem/{job_id}/{stem_name}")
-async def binaural_stem(job_id: str, stem_name: str):
+async def binaural_stem(job_id: str, stem_name: str, motion: bool = False):
     """
     One stem already placed in space (binaural MP3). The UI loads all of them
     and mixes them live, which is what makes volume / mute / solo instant.
@@ -294,7 +293,8 @@ async def binaural_stem(job_id: str, stem_name: str):
         raise HTTPException(status_code=404,
             detail="No completed job: " + job_id)
 
-    path = os.path.join(SPATIAL_DIR, job_id + "_" + stem_name + "_binaural.mp3")
+    suffix = "_motion_binaural.mp3" if motion else "_binaural.mp3"
+    path = os.path.join(SPATIAL_DIR, job_id + "_" + stem_name + suffix)
     if not os.path.exists(path):
         raise HTTPException(status_code=404,
             detail="No binaural stem: " + stem_name)

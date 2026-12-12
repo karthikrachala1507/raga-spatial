@@ -205,58 +205,128 @@ def build_trajectory(stem_name, motion_events, duration_sec, base=None):
 
 # ── Rendering ─────────────────────────────────────────────────────────────────
 
-def render_stems(stems, sr, job_id, trajectories=None, levels=None, progress=None, plan=None):
+# Level of each stem relative to the ORIGINAL song, in dB. The song's own mix
+# balance is kept; only the voice is eased a little so the backing comes through.
+BALANCE_DB = {"vocals": -1.0}
+LOW_HZ     = 180.0     # below this the ear cannot localise and HRTF sets lose level
+SIDE_GAIN  = 0.9       # how much of the original stereo ambience is put back
+
+
+def _split_low(x, sr):
+    """(low, high) with low + high == x, zero phase."""
+    from scipy.signal import butter, sosfiltfilt
+    if len(x) < 64:
+        return np.zeros_like(x), x
+    sos = butter(4, LOW_HZ, btype="low", fs=sr, output="sos")
+    low = sosfiltfilt(sos, x).astype(np.float32)
+    return low, x - low
+
+
+def fold_absent(stems, sides, levels):
+    """
+    Stems too small to be listed are merged into a backing stem, never thrown
+    away. Returns (stems, sides) holding the listed stems only.
+    """
+    stems, sides = dict(stems), dict(sides or {})
+    if levels is None:
+        return stems, sides
+    listed = [n for n in stems if levels[n]["active"]]
+    if not listed:
+        return stems, sides
+    backing = [n for n in listed if n not in ("vocals", "bass")] or listed
+    host = max(backing, key=lambda n: levels[n]["share"])
+    for name in [n for n in stems if n not in listed]:
+        stems[host] = stems[host] + stems.pop(name)[:len(stems[host])]
+        if name in sides:
+            extra = sides.pop(name)
+            sides[host] = sides[host] + extra if host in sides else extra
+    return stems, sides
+
+
+def render_stems(stems, sr, job_id, trajectories=None, levels=None, progress=None,
+                 plan=None, sides=None):
     """
     Place every stem at its position and depth and mix to binaural stereo.
 
     stems        : {stem_name: mono array at sr}
+    sides        : {stem_name: (L-R)/2 of that stem in the original recording}
     trajectories : {stem_name: azimuth array at TRAJECTORY_RES_SEC} for moving stems
-    Writes <job>_spatial.wav (the mix) and <job>_<stem>_binaural.mp3 (one per
-    stem, for the live mixer in the UI). Returns (mix_path, {stem: mp3_path}).
+    Writes <job>_spatial.wav and <job>_<stem>_binaural.mp3 with every stem still.
+    When there are trajectories it also writes <job>_spatial_motion.wav and
+    <job>_<stem>_motion_binaural.mp3, so motion can be switched on and off.
+    Returns (mix_path, {stem: mp3}, motion_mix_path or None, {stem: motion mp3}).
     """
     from core import hrtf
     os.makedirs(SPATIAL_DIR, exist_ok=True)
     trajectories = trajectories or {}
     sofa   = hrtf.load_sofa()
+    stems, sides = fold_absent(stems, sides, levels)
     n      = max(len(a) for a in stems.values())
-    placed = {}
+    still, moved = {}, {}
+
+    def fit(a):
+        a = np.asarray(a, dtype=np.float32)[:n]
+        return np.pad(a, (0, n - len(a)))
 
     for seed, name in enumerate(STEM_ORDER):
         if name not in stems:
             continue
-        if levels is not None and not levels[name]["active"]:
-            continue
         layout = STEM_LAYOUT[name]
-        audio  = np.pad(stems[name].astype(np.float32), (0, n - len(stems[name])))
+        audio  = fit(stems[name])
+        source_power = float(np.mean(audio.astype(np.float64) ** 2))
+        if source_power <= 0.0:
+            continue
         plan_i = (plan or {}).get(name, {})
         dist   = plan_i.get("distance", layout["distance"])
         azim   = plan_i.get("azimuth", layout["azimuth"])
-        trim   = 10.0 ** (layout["trim_db"] / 20.0)
         if progress:
             progress("Placing " + layout["label"] + " (layer " + str(layout["layer"]) + ")")
 
-        dry = hrtf.apply_distance_effect(audio, dist, sr, lowpass=(name != "bass")) * trim
-        if name in trajectories:
-            binaural = hrtf.spatialise_trajectory(dry, trajectories[name],
-                                                  TRAJECTORY_RES_SEC, sofa, sr)
-        else:
-            binaural = hrtf.spatialise_static(dry, azim, sofa, sr)
+        dry = hrtf.apply_distance_effect(audio, dist, sr, lowpass=(name != "bass"))
+        low, high = _split_low(dry, sr)
+        room = 0.0
         if name != "bass":                    # reverb on bass only muddies it
-            binaural = binaural + hrtf.reverb_tail(audio, dist, sr, seed=seed + 1) * trim
-        placed[name] = binaural
+            room = hrtf.reverb_tail(audio, dist, sr, seed=seed + 1)
+        binaural = hrtf.spatialise_static(high, azim, sofa, sr) + low[None] + room
 
-    if not placed:
+        # loudness: what the listener gets per ear equals the stem's level in the song
+        out_power = float(np.mean(binaural.astype(np.float64) ** 2))
+        gain = np.sqrt(source_power / max(out_power, 1e-20)) * 10.0 ** (BALANCE_DB.get(name, 0.0) / 20.0)
+        gain = float(min(gain, 16.0))
+        side = 0.0
+        if name in sides:
+            s = fit(sides[name]) * (SIDE_GAIN * 10.0 ** (BALANCE_DB.get(name, 0.0) / 20.0))
+            side = np.stack([s, -s])
+
+        still[name] = (binaural * gain + side).astype(np.float32)
+        if name in trajectories:
+            sweep = hrtf.spatialise_trajectory(high, trajectories[name],
+                                               TRAJECTORY_RES_SEC, sofa, sr)
+            moved[name] = ((sweep + low[None] + room) * gain + side).astype(np.float32)
+
+    if not still:
         raise RuntimeError("No active stems to render")
 
-    mix   = np.sum(list(placed.values()), axis=0)
-    scale = 0.95 / max(float(np.abs(mix).max()), 1e-8)     # same scale for mix and stems
+    mix = np.sum(list(still.values()), axis=0)
+    motion_mix = np.sum([moved.get(k, v) for k, v in still.items()], axis=0) if moved else None
+    peak = float(np.abs(mix).max())
+    if motion_mix is not None:
+        peak = max(peak, float(np.abs(motion_mix).max()))
+    scale = 0.95 / max(peak, 1e-8)     # same scale for mixes and stems
+
+    def write_mp3(name, data, suffix):
+        path = os.path.join(SPATIAL_DIR, job_id + "_" + name + suffix + "_binaural.mp3")
+        sf.write(path, np.clip(data * scale, -1.0, 1.0).T, sr, format="MP3")
+        return path
+
     mix_path = os.path.join(SPATIAL_DIR, job_id + "_spatial.wav")
     sf.write(mix_path, (mix * scale).T, sr, subtype="PCM_16")
-
-    stem_paths = {}
-    for name, binaural in placed.items():
-        path = os.path.join(SPATIAL_DIR, job_id + "_" + name + "_binaural.mp3")
-        sf.write(path, np.clip(binaural * scale, -1.0, 1.0).T, sr, format="MP3")
-        stem_paths[name] = path
-    print("[Spatial8] Rendered " + str(len(placed)) + " stems -> " + mix_path)
-    return mix_path, stem_paths
+    stem_paths = {name: write_mp3(name, data, "") for name, data in still.items()}
+    motion_path, motion_paths = None, {}
+    if moved:
+        motion_path = os.path.join(SPATIAL_DIR, job_id + "_spatial_motion.wav")
+        sf.write(motion_path, (motion_mix * scale).T, sr, subtype="PCM_16")
+        motion_paths = {name: write_mp3(name, data, "_motion") for name, data in moved.items()}
+    print("[Spatial8] Rendered " + str(len(still)) + " stems (" + str(len(moved))
+          + " with a motion version) -> " + mix_path)
+    return mix_path, stem_paths, motion_path, motion_paths

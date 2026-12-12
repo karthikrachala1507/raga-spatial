@@ -18,13 +18,15 @@ class StemEngine {
     this.duration = 0
   }
 
+  // names: "wind" is the still version of a stem, "wind@motion" the moving one
   async load(api, jobId, names, onProgress) {
     this.ctx = new (window.AudioContext || window.webkitAudioContext)()
     this.master = this.ctx.createGain()
     this.master.connect(this.ctx.destination)
     let done = 0
     await Promise.all(names.map(async (name) => {
-      const res = await fetch(`${api}/stem/${jobId}/${name}`)
+      const [stem, moving] = name.split("@")
+      const res = await fetch(`${api}/stem/${jobId}/${stem}${moving ? "?motion=true" : ""}`)
       if (!res.ok) throw new Error("Could not load the " + name + " stem")
       const buffer = await this.ctx.decodeAudioData(await res.arrayBuffer())
       const gain = this.ctx.createGain()
@@ -104,7 +106,7 @@ const fmt = (t) => {
 }
 
 // ── Spatial map: zones on depth rings ───────────────────────────────────────
-function SpatialMap8({ stems, time, envelopeHz, audible, onSolo }) {
+function SpatialMap8({ stems, time, envelopeHz, audible, onSolo, motionOn }) {
   const size = 400
   const c = size / 2
   const R = 160
@@ -133,10 +135,11 @@ function SpatialMap8({ stems, time, envelopeHz, audible, onSolo }) {
 
         {stems.map((s) => {
           const level = s.active ? (s.envelope[Math.min(idx, s.envelope.length - 1)] || 0) : 0
-          const az = s.trajectory ? (s.trajectory[Math.min(idx, s.trajectory.length - 1)] ?? s.azimuth) : s.azimuth
+          const path = motionOn ? s.trajectory : null
+          const az = path ? (path[Math.min(idx, path.length - 1)] ?? s.azimuth) : s.azimuth
           const { x, y } = toXY(az, s.distance)
           const on = s.active && audible[s.name]
-          const moving = s.trajectory && Math.abs(az - s.azimuth) > 2.5
+          const moving = path && Math.abs(az - s.azimuth) > 2.5
           const r = 8 + 12 * Math.min(1, level * 1.6)
           return (
             <g key={s.name} className={s.active ? "zone" : "zone off"}
@@ -159,7 +162,7 @@ function SpatialMap8({ stems, time, envelopeHz, audible, onSolo }) {
 }
 
 // ── Main 8-stem view ──────────────────────────────────────────────────────────
-export default function Stems8View({ api, jobId, result, onTime }) {
+export default function Stems8View({ api, jobId, result, onTime, motionOn }) {
   const stems = result.stems8
   const envelopeHz = result.envelope_hz || 4
   const engineRef = useRef(null)
@@ -173,6 +176,8 @@ export default function Stems8View({ api, jobId, result, onTime }) {
     Object.fromEntries(stems.map((s) => [s.name, { vol: 1, mute: false, solo: false }])))
 
   const activeNames = stems.filter((s) => s.active).map((s) => s.name)
+  const movingNames = stems.filter((s) => s.active && s.has_motion).map((s) => s.name)
+  const trackNames = [...activeNames, ...movingNames.map((n) => n + "@motion")]
   const anySolo = activeNames.some((n) => mix[n].solo)
   const audible = Object.fromEntries(stems.map((s) => [
     s.name, s.active && !mix[s.name].mute && (!anySolo || mix[s.name].solo)]))
@@ -182,7 +187,7 @@ export default function Stems8View({ api, jobId, result, onTime }) {
     const engine = new StemEngine()
     engineRef.current = engine
     let cancelled = false
-    engine.load(api, jobId, activeNames, (done) => { if (!cancelled) setLoaded(done) })
+    engine.load(api, jobId, trackNames, (done) => { if (!cancelled) setLoaded(done) })
       .then(() => { if (!cancelled) setReady(true) })
       .catch((e) => { if (!cancelled) setError(e.message) })
     return () => { cancelled = true; engine.dispose() }
@@ -193,10 +198,15 @@ export default function Stems8View({ api, jobId, result, onTime }) {
   useEffect(() => {
     const engine = engineRef.current
     if (!engine || !ready) return
-    activeNames.forEach((n) => engine.setGain(n, audible[n] ? mix[n].vol : 0))
+    activeNames.forEach((n) => {
+      const level = audible[n] ? mix[n].vol : 0
+      const useMoving = motionOn && movingNames.includes(n)
+      engine.setGain(n, useMoving ? 0 : level)
+      engine.setGain(n + "@motion", useMoving ? level : 0)
+    })
     engine.setMaster(master)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mix, master, ready])
+  }, [mix, master, ready, motionOn])
 
   // follow the playhead
   useEffect(() => {
@@ -248,7 +258,7 @@ export default function Stems8View({ api, jobId, result, onTime }) {
             Depth layers, nearest in the centre. Dots grow with each stem's level. Click a dot to solo it.
           </div>
           <SpatialMap8 stems={stems} time={time} envelopeHz={envelopeHz}
-            audible={audible} onSolo={(n) => update(n, { solo: !mix[n].solo })} />
+            audible={audible} motionOn={motionOn} onSolo={(n) => update(n, { solo: !mix[n].solo })} />
         </div>
 
         <div className="panel">
@@ -270,7 +280,7 @@ export default function Stems8View({ api, jobId, result, onTime }) {
                   <span className="stem-name">{s.label}</span>
                   <span className="stem-layer">layer {s.layer}</span>
                   {s.active && <span className="stem-share">{s.share_pct}%</span>}
-                  {s.motion_count > 0 && <span className="stem-move">moves</span>}
+                  {motionOn && s.motion_count > 0 && <span className="stem-move">moves</span>}
                 </div>
                 <div className="stem-detail">
                   {!s.active ? "not present in this song"
@@ -309,7 +319,7 @@ export default function Stems8View({ api, jobId, result, onTime }) {
         <div className="audio-sub">🎧 Listen with headphones for full spatial effect</div>
         {error && <div className="error-msg">{error}</div>}
         {!ready && !error && (
-          <div className="audio-sub">Loading stems {loaded}/{activeNames.length}...</div>
+          <div className="audio-sub">Loading stems {loaded}/{trackNames.length}...</div>
         )}
         <div className="transport">
           <button className="btn-primary transport-play" onClick={toggle} disabled={!ready}>
