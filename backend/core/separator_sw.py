@@ -26,8 +26,27 @@ def find_model():
     return next((p for p in SW_CANDIDATES if os.path.exists(p)), None)
 
 
+def _bs_roformer_class():
+    """The package's __init__ also loads the mel variant (librosa, numba: 40 s on this
+    disk). Only the module that is needed is imported here."""
+    import importlib.util
+    import types
+    if "bs_roformer" not in sys.modules:
+        spec = importlib.util.find_spec("bs_roformer")
+        package = types.ModuleType("bs_roformer")
+        package.__path__ = list(spec.submodule_search_locations)
+        sys.modules["bs_roformer"] = package
+        try:
+            from bs_roformer.bs_roformer import BSRoformer
+        finally:
+            del sys.modules["bs_roformer"]         # others still get the full package
+        return BSRoformer
+    from bs_roformer.bs_roformer import BSRoformer
+    return BSRoformer
+
+
 def load_model(device, path=None):
-    from bs_roformer import BSRoformer
+    BSRoformer = _bs_roformer_class()
     path = path or find_model()
     if path is None:
         raise FileNotFoundError("BS-Rofo-SW-Fixed.ckpt not found")
