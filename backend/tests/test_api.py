@@ -67,7 +67,7 @@ def main():
         check("result is 8-stem, pure or hybrid", res.get("mode") == "8-stem" and res.get("separation_mode") in ("pure", "hybrid"),
               "%s / %s" % (res.get("mode"), res.get("separation_mode")))
         stems = res.get("stems8", [])
-        check("result lists 12 stems with layers 1-12", [s["layer"] for s in stems] == list(range(1, 13)))
+        check("result lists 14 stems with layers 1-14", [s["layer"] for s in stems] == list(range(1, 15)))
         active = [s["name"] for s in stems if s["active"]]
         check("at least 3 stems are active", len(active) >= 3, str(active))
         named = [i["label"] for s in stems for i in s["instruments"]]

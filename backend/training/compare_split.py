@@ -1,7 +1,7 @@
 # Raga Spatial - training/compare_split.py
-# Ways to get the 12 stems, scored on held-out mixes the models never saw:
+# Ways to get the 14 stems, scored on held-out mixes the models never saw:
 #   base   : v5 + wind from v8 (the app before v9, no guitar / brass / synth)
-#   v9     : the 12-stem model alone
+#   v9     : the 14-stem model alone
 #   split  : base decides how much belongs to a family (plucked + guitar ...), v9 divides it
 #   blend  : average of base families and v9 families, v9 divides them
 # Usage (from backend\, RAGA_PACK=pack12):  python training\compare_split.py [checkpoint]
@@ -19,7 +19,7 @@ DEV = os.environ.get("RAGA_DEVICE") or ("cuda" if torch.cuda.is_available() else
 CKPT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(paths.CHECKPOINTS_DIR, "separator_v9_best.pt")
 CATS = T.CATEGORIES
 FAMILY = [[CATS.index(p)] + [CATS.index(c) for c, q in T.PARENT_CAT.items() if q == p]
-          for p in ("percussion", "plucked_strings", "wind", "keys_synth")]
+          for p in ("percussion", "plucked_strings", "wind", "keys_synth", "bowed_strings")]
 
 
 def run(model, x):
@@ -46,7 +46,7 @@ def main():
     wind = CATS.index("wind")
     for tag, data in (("coherent", T.ValCoherentDataset(pool, 70)), ("random", T.ValMixDataset(pool, 70))):
         sdr = {m: {c: [] for c in CATS} for m in ("base", "v9", "split", "blend")}
-        fam = {m: {c: [] for c in ("plucked_strings", "wind", "keys_synth", "percussion")} for m in sdr}
+        fam = {m: {c: [] for c in ("plucked_strings", "wind", "keys_synth", "percussion", "bowed_strings")} for m in sdr}
         ghost = {m: {c: [] for c in CATS} for m in sdr}
         for k in range(len(data)):
             mix, target, active = data[k]

@@ -120,8 +120,8 @@ def pipeline():
     err = float(np.abs(total[:n] - ref[:n])[4096:-4096].max())
     results.append(check("the stems add back up to the song", err < 2e-3, "max error %.4f" % err))
     results.append(check("stems are full bandwidth (44.1 kHz)", fs == 44100))
-    results.append(check("12 stems described, layers 1 to 12",
-                         [s["layer"] for s in out["stems8"]] == list(range(1, 13))))
+    results.append(check("14 stems described, layers 1 to 14",
+                         [s["layer"] for s in out["stems8"]] == list(range(1, 15))))
     mp3s = glob.glob(os.path.join(_BACKEND, "outputs", "spatial", "t8test_*_binaural.mp3"))
     mp3s = [p for p in mp3s if not p.endswith("_motion_binaural.mp3")]
     active = [s for s in out["stems8"] if s["active"]]

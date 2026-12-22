@@ -30,7 +30,7 @@ JOBS_LOCK = threading.Lock()
 
 STEM_NAMES = ("vocals", "instrumental", "percussion", "plucked_strings",
               "bowed_strings", "wind", "keys_synth", "bass", "folk_texture", "hand_percussion",
-              "guitar", "brass", "synth")
+              "guitar", "brass", "synth", "organ", "string_section")
 
 
 def _job_id_ok(job_id):

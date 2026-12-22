@@ -1,5 +1,5 @@
 @echo off
-rem Raga Spatial - fine-tune v9: 12 stems (guitar, brass and synth split off).
+rem Raga Spatial - fine-tune v9: 14 stems (guitar, brass, synth, organ, string section split off).
 rem Starts from v8, reads the training clips from one packed file (much faster).
 rem Pause with Ctrl+C; run this file again to continue from the last epoch.
 call "%~dp0env.bat"
@@ -10,9 +10,9 @@ set PYTHONIOENCODING=utf-8
 set RAGA_PACK=pack12
 set RAGA_RUN_NAME=separator_v9
 set RAGA_INIT_FROM=separator_v8_best.pt
-if "%RAGA_EPOCHS%"=="" set RAGA_EPOCHS=5
+if "%RAGA_EPOCHS%"=="" set RAGA_EPOCHS=6
 set RAGA_LR=0.0004
-set RAGA_LR_DECAY=0.65
+set RAGA_LR_DECAY=0.7
 set RAGA_COHERENT_PROB=0.6
 set RAGA_MASTER_PROB=0.7
 set RAGA_ORIGIN_BALANCE=0.5

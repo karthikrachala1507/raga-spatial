@@ -30,7 +30,7 @@ CATEGORIES = [
     "percussion", "plucked_strings", "bowed_strings",
     "wind", "keys_synth", "vocals", "bass", "folk_texture",
     "hand_percussion",         # models trained before 24 Nov 2026 have the first 8 only
-    "guitar", "brass", "synth"
+    "guitar", "brass", "synth", "organ", "string_section"
 ]
 LEGACY_8 = CATEGORIES[:8]
 
@@ -57,14 +57,15 @@ WIND_CANDIDATES = [
 ]
 WIND_GAIN   = 2.0
 
-# Guitar, brass and synth: v9 knows 12 stems. The models above decide how much of
+# Guitar, brass, synth, organ and string section: v9 knows 14 stems. The models above decide how much of
 # the sound belongs to a family, v9 divides the family between its members
 # (training/compare_split.py compares this with using v9 alone).
 SPLIT_CANDIDATES = [
     os.path.join(paths.APP_MODELS_DIR, "separator_v9_best.pt"),
     os.path.join(paths.CHECKPOINTS_DIR, "separator_v9_best.pt"),
 ]
-FAMILIES = {"plucked_strings": ("guitar",), "wind": ("brass",), "keys_synth": ("synth",),
+FAMILIES = {"plucked_strings": ("guitar",), "wind": ("brass",), "keys_synth": ("synth", "organ"),
+            "bowed_strings": ("string_section",),
             "percussion": ("hand_percussion",)}
 
 MODEL_SR    = 16000
@@ -121,7 +122,7 @@ def find_split_model():
 def split_families(estimates, names, helper_out, helper_names):
     """
     Divide each family stem between its members. estimates: (k, n) for names.
-    helper_out: (m, n) from the 12-stem model. Returns (estimates, names) with the
+    helper_out: (m, n) from the 14-stem model. Returns (estimates, names) with the
     members added; the power of parent and members together stays the parent's.
     """
     window = torch.hann_window(1024)
@@ -386,11 +387,11 @@ def separate_8stems(audio, sr, job_id, vocals_path=None, instrumental_path=None,
         try:
             helper, _ = load_model(device, split_path)
             if progress:
-                progress("Splitting guitar, brass and synth...")
+                progress("Splitting guitar, brass, synth, organ and strings...")
             estimates, names = split_families(estimates, names,
                                               infer_16k(helper, source_16k, device), helper.categories)
         except Exception as e:
-            print("[Separator8] 12-stem split not used (" + str(e) + ")")
+            print("[Separator8] 14-stem split not used (" + str(e) + ")")
     stems, shares = fullband_stems(source, estimates, sr)
 
     audio_out = {name: stems[i] for i, name in enumerate(names)}

@@ -53,7 +53,7 @@ DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
 SAMPLE_RATE  = 16000
 DURATION     = 10.0
 N_SAMPLES    = int(SAMPLE_RATE * DURATION)
-N_STEMS      = 12
+N_STEMS      = 14
 BATCH_SIZE   = 4
 N_EPOCHS     = int(os.environ.get("RAGA_EPOCHS", 100))
 MIXES_PER_EPOCH = 12000  # training mixes drawn per epoch (all freshly generated)
@@ -97,7 +97,7 @@ CATEGORIES = [
     "percussion", "plucked_strings", "bowed_strings",
     "wind", "keys_synth", "vocals", "bass", "folk_texture",
     "hand_percussion",
-    "guitar", "brass", "synth"          # split off by name, see effective_cat
+    "guitar", "brass", "synth", "organ", "string_section"   # split off by name, see effective_cat
 ]
 # hand_percussion has no folder of its own: Indian hand drums (tabla, mridangam,
 # ghatam, ...) are filed under percussion on disk and split off by name when the
@@ -105,7 +105,8 @@ CATEGORIES = [
 FOLDER_CATS = CATEGORIES[:8]
 # A new stem starts from the output layer of the stem it is split from.
 PARENT_CAT  = {"hand_percussion": "percussion", "guitar": "plucked_strings",
-               "brass": "wind", "synth": "keys_synth"}
+               "brass": "wind", "synth": "keys_synth", "organ": "keys_synth",
+               "string_section": "bowed_strings"}
 HAND_DRUM_WORDS = ("mridangam", "ghatam", "tabla", "kanjira", "thavil",
                    "dholak", "dhol", "morsing", "pakhawaj")
 
@@ -148,6 +149,12 @@ def effective_cat(folder_cat, name):
         program = _slakh_program(name)
         if program is not None and 80 <= program <= 95:
             return "synth"
+        if program is not None and 16 <= program <= 23:      # organs, harmonica, accordion
+            return "organ"
+    elif folder_cat == "bowed_strings":
+        program = _slakh_program(name)
+        if program is not None and (program == 44 or 48 <= program <= 51):
+            return "string_section"
     return folder_cat
 
 

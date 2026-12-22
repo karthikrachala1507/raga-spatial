@@ -27,9 +27,11 @@ AZ_PER_PAN    = 85.0
 AZ_MAX        = 100.0
 SMOOTH_SEC    = 2.0
 MIN_EVENT_SEC = 2.0
-MELODIC       = ("wind", "plucked_strings", "guitar", "bowed_strings", "brass", "keys_synth", "synth")
+MELODIC       = ("wind", "plucked_strings", "guitar", "bowed_strings", "brass", "keys_synth", "synth",
+                 "organ", "string_section")
 MOVE_WEIGHT   = {"wind": 1.3, "plucked_strings": 1.1, "guitar": 1.0,
-                 "bowed_strings": 1.0, "brass": 1.0, "keys_synth": 0.7, "synth": 0.8}
+                 "bowed_strings": 1.0, "brass": 1.0, "keys_synth": 0.7, "synth": 0.8,
+                 "organ": 0.7, "string_section": 0.8}
 
 FRAME_SEC      = 0.1
 MIN_PHRASE_SEC = 4.0
