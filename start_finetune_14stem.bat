@@ -22,7 +22,7 @@ set RAGA_LOSS_NORM=0.5
 set RAGA_ABSENT_W=0.2
 set RAGA_DROP_PROB=0.2
 set RAGA_MIXES=6000
-set RAGA_WORKERS=3
+set RAGA_WORKERS=2
 set RAGA_TRIES=0
 :again
 python training\train_separator.py >> "%~dp0data\logs\v9_console.txt" 2>&1
