@@ -56,7 +56,7 @@ N_SAMPLES    = int(SAMPLE_RATE * DURATION)
 N_STEMS      = 14
 BATCH_SIZE   = 4
 N_EPOCHS     = int(os.environ.get("RAGA_EPOCHS", 100))
-MIXES_PER_EPOCH = 12000  # training mixes drawn per epoch (all freshly generated)
+MIXES_PER_EPOCH = int(os.environ.get("RAGA_MIXES", 12000))  # training mixes drawn per epoch (all freshly generated)
 N_VAL_MIXES  = 300       # fixed validation mixes from held-out sources
 N_SDR_MIXES  = 80        # of those, how many are scored in dB each epoch
 FEATURE_DIM  = 112       # width of each band's feature vector
@@ -68,7 +68,7 @@ SAVE_EVERY   = int(os.environ.get("RAGA_SAVE_EVERY", 10))
 SPLIT_SEED   = 1507      # fixes the validation set across runs and resumes
 VAL_HOLDOUT_MOD = 10     # 1 in 10 source files is held out for validation
 USE_AMP      = True      # mixed precision: about half the GPU memory
-NUM_WORKERS  = 4         # background processes that build mixes (0 = none)
+NUM_WORKERS  = int(os.environ.get("RAGA_WORKERS", 4))         # background processes that build mixes (0 = none)
 # Tier 2 sources with these prefixes are still being added, so they are kept
 # out of the validation set to keep it identical from run to run.
 VAL_EXCLUDE_PREFIXES = ("slakh2100__",)
