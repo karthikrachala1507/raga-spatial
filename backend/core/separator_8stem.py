@@ -62,7 +62,6 @@ WIND_GAIN   = 2.0
 # (training/compare_split.py compares this with using v9 alone).
 SPLIT_CANDIDATES = [
     os.path.join(paths.APP_MODELS_DIR, "separator_v9_best.pt"),
-    os.path.join(paths.CHECKPOINTS_DIR, "separator_v9_best.pt"),
 ]
 FAMILIES = {"plucked_strings": ("guitar",), "wind": ("brass",), "keys_synth": ("synth", "organ"),
             "bowed_strings": ("string_section",),
