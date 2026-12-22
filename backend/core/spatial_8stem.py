@@ -20,25 +20,34 @@ STEM_LAYOUT = {
     "plucked_strings": {"label": "Plucked strings", "layer": 2, "azimuth": 315, "distance": 0.35,
                         "trim_db": 0.0, "color": "#F59E0B",
                         "contains": "veena, sitar, guitar, mandolin, santoor"},
-    "wind":            {"label": "Wind",            "layer": 3, "azimuth": 45,  "distance": 0.45,
+    "wind":            {"label": "Wind",            "layer": 4, "azimuth": 45,  "distance": 0.45,
                         "trim_db": 0.0, "color": "#86EFAC",
                         "contains": "bansuri, nadaswaram, shehnai, flute, sax, brass"},
-    "keys_synth":      {"label": "Keys / Synth",    "layer": 4, "azimuth": 30,  "distance": 0.50,
+    "keys_synth":      {"label": "Keys",    "layer": 5, "azimuth": 30,  "distance": 0.50,
                         "trim_db": 0.0, "color": "#FCA5A5",
-                        "contains": "piano, harmonium, synth, tanpura drone"},
-    "bowed_strings":   {"label": "Bowed strings",   "layer": 5, "azimuth": 225, "distance": 0.60,
+                        "contains": "piano, organ, harmonium, tanpura drone"},
+    "bowed_strings":   {"label": "Bowed strings",   "layer": 6, "azimuth": 225, "distance": 0.60,
                         "trim_db": 1.0, "color": "#34D399",
                         "contains": "violin, viola, cello, string section"},
-    "hand_percussion": {"label": "Hand percussion", "layer": 6, "azimuth": 120, "distance": 0.55,
+    "hand_percussion": {"label": "Hand percussion", "layer": 7, "azimuth": 120, "distance": 0.55,
                         "trim_db": 1.5, "color": "#FB7185",
                         "contains": "tabla, mridangam, ghatam, kanjira, dholak, thavil"},
-    "percussion":      {"label": "Drums",           "layer": 7, "azimuth": 180, "distance": 0.65,
+    "percussion":      {"label": "Drums",           "layer": 9, "azimuth": 180, "distance": 0.65,
                         "trim_db": 2.0, "color": "#F87171",
                         "contains": "drum kit, electronic drums, cymbals"},
-    "bass":            {"label": "Bass",            "layer": 8, "azimuth": 135, "distance": 0.75,
+    "bass":            {"label": "Bass",            "layer": 10, "azimuth": 135, "distance": 0.75,
                         "trim_db": 4.0, "color": "#A78BFA",
                         "contains": "bass guitar, 808, sub"},
-    "folk_texture":    {"label": "Folk / Texture",  "layer": 9, "azimuth": 270, "distance": 0.85,
+    "guitar":          {"label": "Guitar",          "layer": 3, "azimuth": 290, "distance": 0.40,
+                        "trim_db": 0.0, "color": "#FACC15",
+                        "contains": "acoustic, electric and distorted guitar"},
+    "brass":           {"label": "Brass",           "layer": 8, "azimuth": 85,  "distance": 0.62,
+                        "trim_db": 0.0, "color": "#FDBA74",
+                        "contains": "trumpet, trombone, horn, brass section"},
+    "synth":           {"label": "Synth / Pads",    "layer": 11, "azimuth": 320, "distance": 0.80,
+                        "trim_db": 0.0, "color": "#C084FC",
+                        "contains": "synth lead, pads, electronic ambience"},
+    "folk_texture":    {"label": "Folk / Texture",  "layer": 12, "azimuth": 270, "distance": 0.85,
                         "trim_db": 2.0, "color": "#FB923C",
                         "contains": "dappu, parai, dhol, kombu, atmosphere"},
 }
@@ -66,6 +75,10 @@ FAMILY_WORDS = {
     "hand_percussion": ["tabla", "mridangam", "ghatam", "hand drum", "conga", "bongo",
                         "tambourine", "maraca", "shaker", "clapping", "percussion",
                         "drum"],
+    "guitar":          ["guitar", "strum", "distortion"],
+    "brass":           ["brass", "trumpet", "trombone", "french horn"],
+    "synth":           ["synthesizer", "electronic", "theremin", "ambient", "drone",
+                        "didgeridoo", "effects unit", "organ"],
     "bass":            ["bass guitar", "double bass", "bass"],
     "folk_texture":    ["drum", "percussion", "tabla", "tambourine", "ambient",
                         "folk", "bell", "chime", "rattle"],
@@ -74,7 +87,9 @@ FAMILY_WORDS = {
 ENVELOPE_HZ        = 4       # level curve sent to the UI (values per second)
 TRAJECTORY_RES_SEC = 0.05
 MOTION_EASE_SEC    = 0.4     # glide into and out of a motion sweep
-ACTIVE_SHARE       = 0.01    # a stem below 1% of the song's energy counts as absent
+ACTIVE_SHARE       = 0.01    # a stem with 1% of the song's energy is listed ...
+LOCAL_SHARE        = 0.08    # ... and so is a short part: 8% of what plays at that moment
+LOCAL_SEC          = 3.0     #     for at least this long in total
 
 
 # ── Analysis ──────────────────────────────────────────────────────────────────
@@ -92,9 +107,13 @@ def stem_levels(stems, sr):
         energy   = float(np.sum(audio.astype(np.float64) ** 2))
         info[name] = {"share": energy / total, "env": env,
                       "rms": float(np.sqrt(energy / max(len(audio), 1)))}
+    now     = sum(d["env"] ** 2 for d in info.values())           # energy of each moment
+    audible = now > 1e-3 * now.max()                              # skip near-silent moments
     for name, d in info.items():
         env = d["env"] / env_peak
-        d["active"]     = bool(d["share"] >= ACTIVE_SHARE)
+        featured = float(np.sum(audible & (d["env"] ** 2 > LOCAL_SHARE * now))) / ENVELOPE_HZ
+        d["active"]     = bool(d["share"] >= ACTIVE_SHARE
+                               or (d["share"] >= 0.001 and featured >= LOCAL_SEC))
         d["active_pct"] = round(float(np.mean(env > 0.05)) * 100, 1)
         d["envelope"]   = [round(float(v), 3) for v in env]
         del d["env"]
@@ -126,7 +145,7 @@ MIN_ANGLE_GAP  = 35.0    # degrees: two stems closer than this must differ in de
 MIN_DEPTH_GAP  = 0.20    # distance units
 FRONT_RESERVED = 20.0    # +/- degrees kept for the vocals (and bass) when they play
 PLAN_PRIORITY  = ["vocals", "bass", "percussion", "hand_percussion", "plucked_strings", "wind",
-                  "bowed_strings", "keys_synth", "folk_texture"]
+                  "guitar", "bowed_strings", "keys_synth", "brass", "synth", "folk_texture"]
 
 
 def _angle_gap(a, b):
@@ -222,6 +241,45 @@ def _split_low(x, sr):
     return low, x - low
 
 
+def soften_s(voice, sr, ratio_db=-4.0, max_cut_db=4.0):
+    """Turn harsh "s" and "sh" sounds down a little; everything else is untouched."""
+    from scipy.signal import butter, sosfiltfilt
+    from scipy.ndimage import uniform_filter1d
+    if len(voice) < 4096:
+        return voice
+    hiss = sosfiltfilt(butter(2, [5000.0, 12000.0], btype="band", fs=sr, output="sos"), voice).astype(np.float32)
+    win  = int(0.012 * sr)
+    p_s  = uniform_filter1d(hiss ** 2, win) + 1e-10
+    p_v  = uniform_filter1d((voice - hiss) ** 2, int(0.12 * sr)) + 1e-10
+    over = 10.0 * np.log10(p_s / p_v) - ratio_db
+    cut  = uniform_filter1d(np.clip(over * 0.7, 0.0, max_cut_db), win)
+    return voice - hiss * (1.0 - 10.0 ** (-cut / 20.0)).astype(np.float32)
+
+
+def keep_tone(binaural, dry, sr, max_db=8.0):
+    """
+    Give a rendered stem the tone of its dry signal back. The HRTF of one fixed
+    direction colours the sound (for the front: 5-12 kHz down, 12-16 kHz up). The
+    same filter is used on both ears, so the position cues are not changed.
+    """
+    from scipy.signal import fftconvolve, firwin2, welch
+    if len(dry) < 8192:
+        return binaural
+    freqs, want = welch(dry, sr, nperseg=4096)
+    have  = sum(welch(ear, sr, nperseg=4096)[1] for ear in binaural) / 2.0
+    marks = 200.0 * 2.0 ** (np.arange(0, 20) / 3.0)            # third octaves, 200 Hz - 16 kHz
+    marks = marks[marks < min(16500.0, 0.45 * sr)]
+    gain  = []
+    for m in marks:
+        sel = (freqs >= m / 1.122) & (freqs < m * 1.122)
+        gain.append(10.0 * np.log10((want[sel].sum() + 1e-20) / (have[sel].sum() + 1e-20)))
+    gain = np.array(gain)
+    gain = np.clip(gain - np.mean(gain[(marks > 300) & (marks < 2000)]), -max_db, max_db)
+    fir  = firwin2(1025, np.concatenate([[0.0], marks, [sr / 2.0]]),
+                   10.0 ** (np.concatenate([[0.0], gain, [gain[-1]]]) / 20.0), fs=sr)
+    return np.stack([fftconvolve(ear, fir, mode="same") for ear in binaural]).astype(np.float32)
+
+
 def fold_absent(stems, sides, levels):
     """
     Stems too small to be listed are merged into a backing stem, never thrown
@@ -268,14 +326,15 @@ def render_stems(stems, sr, job_id, trajectories=None, levels=None, progress=Non
         a = np.asarray(a, dtype=np.float32)[:n]
         return np.pad(a, (0, n - len(a)))
 
-    for seed, name in enumerate(STEM_ORDER):
-        if name not in stems:
-            continue
+    def place(job):
+        seed, name = job
         layout = STEM_LAYOUT[name]
         audio  = fit(stems[name])
+        if name == "vocals":
+            audio = soften_s(audio, sr)
         source_power = float(np.mean(audio.astype(np.float64) ** 2))
         if source_power <= 0.0:
-            continue
+            return
         plan_i = (plan or {}).get(name, {})
         dist   = plan_i.get("distance", layout["distance"])
         azim   = plan_i.get("azimuth", layout["azimuth"])
@@ -288,6 +347,8 @@ def render_stems(stems, sr, job_id, trajectories=None, levels=None, progress=Non
         if name != "bass":                    # reverb on bass only muddies it
             room = hrtf.reverb_tail(audio, dist, sr, seed=seed + 1)
         binaural = hrtf.spatialise_static(high, azim, sofa, sr) + low[None] + room
+        if name == "vocals":
+            binaural = keep_tone(binaural, audio, sr)
 
         # loudness: what the listener gets per ear equals the stem's level in the song
         out_power = float(np.mean(binaural.astype(np.float64) ** 2))
@@ -304,6 +365,12 @@ def render_stems(stems, sr, job_id, trajectories=None, levels=None, progress=Non
                                                TRAJECTORY_RES_SEC, sofa, sr)
             moved[name] = ((sweep + low[None] + room) * gain + side).astype(np.float32)
 
+    # numpy and scipy release the interpreter lock, so stems render side by side
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(place, [(i, s) for i, s in enumerate(STEM_ORDER) if s in stems]))
+        still = {s: still[s] for s in STEM_ORDER if s in still}
+
     if not still:
         raise RuntimeError("No active stems to render")
 
@@ -316,17 +383,20 @@ def render_stems(stems, sr, job_id, trajectories=None, levels=None, progress=Non
 
     def write_mp3(name, data, suffix):
         path = os.path.join(SPATIAL_DIR, job_id + "_" + name + suffix + "_binaural.mp3")
-        sf.write(path, np.clip(data * scale, -1.0, 1.0).T, sr, format="MP3")
+        sf.write(path, np.clip(data * scale, -1.0, 1.0).T, sr, format="MP3",
+                 bitrate_mode="CONSTANT", compression_level=0.2)      # 256 kbps: clean treble
         return path
 
     mix_path = os.path.join(SPATIAL_DIR, job_id + "_spatial.wav")
     sf.write(mix_path, (mix * scale).T, sr, subtype="PCM_16")
-    stem_paths = {name: write_mp3(name, data, "") for name, data in still.items()}
+    with ThreadPoolExecutor(4) as pool:
+        stem_paths = dict(zip(still, pool.map(lambda kv: write_mp3(kv[0], kv[1], ""), still.items())))
     motion_path, motion_paths = None, {}
     if moved:
         motion_path = os.path.join(SPATIAL_DIR, job_id + "_spatial_motion.wav")
         sf.write(motion_path, (motion_mix * scale).T, sr, subtype="PCM_16")
-        motion_paths = {name: write_mp3(name, data, "_motion") for name, data in moved.items()}
+        with ThreadPoolExecutor(4) as pool:
+            motion_paths = dict(zip(moved, pool.map(lambda kv: write_mp3(kv[0], kv[1], "_motion"), moved.items())))
     print("[Spatial8] Rendered " + str(len(still)) + " stems (" + str(len(moved))
           + " with a motion version) -> " + mix_path)
     return mix_path, stem_paths, motion_path, motion_paths

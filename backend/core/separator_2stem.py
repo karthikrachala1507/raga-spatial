@@ -27,19 +27,40 @@ DEVICE     = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def is_usable():
-    """True when the checkpoint is there and the GPU has room (about 4 GB)."""
+    """True when the checkpoint is there and the GPU has room (see _chunk_for)."""
     if not os.path.exists(VOCAL_MODEL) or not torch.cuda.is_available():
         return False
     try:
         free, _ = torch.cuda.mem_get_info()
     except Exception:
         return False
-    return free > 4.0e9
+    return _chunk_for(free) is not None
+
+
+def _chunk_for(free_bytes):
+    """Longest chunk that fits: 8 s needs 2.7 GB, 5 s needs 2.0 GB (measured 22 Dec 2026)."""
+    if free_bytes > 3.0e9:
+        return CHUNK_SIZE
+    if free_bytes > 2.3e9:
+        return 220500
+    return None
 
 
 def separate_stems(audio, sr, job_id):
+    """audio: (n,) mono or (2, n) stereo. The model is a stereo model and hears more in stereo."""
+    global CHUNK_SIZE
+    full_chunk = CHUNK_SIZE
+    if DEVICE == "cuda":
+        CHUNK_SIZE = _chunk_for(torch.cuda.mem_get_info()[0]) or full_chunk
+    try:
+        return _separate_stems(audio, sr, job_id)
+    finally:
+        CHUNK_SIZE = full_chunk
+
+
+def _separate_stems(audio, sr, job_id):
     print("[Separator] Starting separation on " + DEVICE.upper())
-    print("[Separator] Audio duration: " + str(round(len(audio) / sr, 2)) + "s")
+    print("[Separator] Audio duration: " + str(round(audio.shape[-1] / sr, 2)) + "s")
     os.makedirs(STEMS_DIR, exist_ok=True)
     model = load_model()
     audio_tensor = prepare_audio_tensor(audio, sr)

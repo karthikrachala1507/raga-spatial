@@ -32,6 +32,7 @@ import json
 import zlib
 import time
 import random
+import re
 import numpy as np
 import torch
 import torch.nn as nn
@@ -52,7 +53,7 @@ DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
 SAMPLE_RATE  = 16000
 DURATION     = 10.0
 N_SAMPLES    = int(SAMPLE_RATE * DURATION)
-N_STEMS      = 9
+N_STEMS      = 12
 BATCH_SIZE   = 4
 N_EPOCHS     = int(os.environ.get("RAGA_EPOCHS", 100))
 MIXES_PER_EPOCH = 12000  # training mixes drawn per epoch (all freshly generated)
@@ -95,23 +96,96 @@ N_VAL_COHERENT       = 150         # fixed coherent validation mixes from held-o
 CATEGORIES = [
     "percussion", "plucked_strings", "bowed_strings",
     "wind", "keys_synth", "vocals", "bass", "folk_texture",
-    "hand_percussion"
+    "hand_percussion",
+    "guitar", "brass", "synth"          # split off by name, see effective_cat
 ]
 # hand_percussion has no folder of its own: Indian hand drums (tabla, mridangam,
 # ghatam, ...) are filed under percussion on disk and split off by name when the
 # pool is built, so no files move. Everything else in percussion is the drum kit.
-FOLDER_CATS = [c for c in CATEGORIES if c != "hand_percussion"]
+FOLDER_CATS = CATEGORIES[:8]
+# A new stem starts from the output layer of the stem it is split from.
+PARENT_CAT  = {"hand_percussion": "percussion", "guitar": "plucked_strings",
+               "brass": "wind", "synth": "keys_synth"}
 HAND_DRUM_WORDS = ("mridangam", "ghatam", "tabla", "kanjira", "thavil",
                    "dholak", "dhol", "morsing", "pakhawaj")
 
 
+# General MIDI program of every Slakh stem ("Track00001-S03" -> 80), written by
+# data_tools\\pack_clips.py. Needed to tell guitar, brass and synth apart.
+SLAKH_PROGRAMS_FILE = os.path.join(paths.DATA_DIR, "processed", "slakh_programs.json")
+_SLAKH_PROGRAMS = None
+_SLAKH_ID = re.compile(r"Track\d+-S\d+")
+
+
+def _slakh_program(name):
+    global _SLAKH_PROGRAMS
+    if _SLAKH_PROGRAMS is None:
+        _SLAKH_PROGRAMS = {}
+        if os.path.exists(SLAKH_PROGRAMS_FILE):
+            with open(SLAKH_PROGRAMS_FILE) as f:
+                _SLAKH_PROGRAMS = json.load(f)
+    m = _SLAKH_ID.search(name)
+    return _SLAKH_PROGRAMS.get(m.group(0)) if m else None
+
+
 def effective_cat(folder_cat, name):
-    """The training category of a file: percussion files named after Indian hand drums become hand_percussion."""
+    """The training category of a file, from its folder and its source name."""
+    low = name.lower()
     if folder_cat == "percussion":
-        low = name.lower()
         if any(w in low for w in HAND_DRUM_WORDS):
             return "hand_percussion"
+    elif folder_cat == "plucked_strings":
+        program = _slakh_program(name)
+        if (program is not None and 24 <= program <= 31) or "guitarset" in low \
+                or "medley_solos__i1-" in low or low.endswith(("-solo-mic", "-comp-mic")):
+            return "guitar"
+    elif folder_cat == "wind":
+        program = _slakh_program(name)
+        if (program is not None and 56 <= program <= 63) or "medley_solos__i6-" in low \
+                or re.search(r"ausep-\d+-(tpt|tbn|hn|tba)-", low):
+            return "brass"
+    elif folder_cat == "keys_synth":
+        program = _slakh_program(name)
+        if program is not None and 80 <= program <= 95:
+            return "synth"
     return folder_cat
+
+
+# Clip pack: all clips in one file (data_tools\\pack_clips.py). The clips live on a
+# mechanical disk, where opening thousands of small files per epoch is what made
+# epochs take 30 to 95 minutes.
+PACK_NAME = os.environ.get("RAGA_PACK", "")
+_PACK = {}
+
+
+def _pack():
+    if not _PACK:
+        base = os.path.join(paths.DATA_DIR, "processed", PACK_NAME)
+        with open(base + ".json", encoding="utf-8") as f:
+            _PACK["index"] = {k: i for i, k in enumerate(json.load(f))}
+        _PACK["data"] = np.memmap(base + ".i16", dtype=np.int16, mode="r").reshape(-1, N_SAMPLES)
+    return _PACK
+
+
+class _Entry:
+    def __init__(self, path):
+        self.path, self.name = path, path.rsplit("/", 1)[1]
+
+
+def list_clips(directory):
+    """Entries (.name, .path) of a clip folder, from the pack when one is used."""
+    if not PACK_NAME:
+        if not os.path.isdir(directory):
+            return []
+        with os.scandir(directory) as entries:
+            return [e for e in entries if e.name.endswith(".wav")]
+    if "folders" not in _PACK:
+        folders = {}
+        for key in _pack()["index"]:
+            folders.setdefault(key.rsplit("/", 1)[0], []).append(_Entry(key))
+        _PACK["folders"] = folders
+    key = "/".join(os.path.normpath(directory).split(os.sep)[-2:])
+    return _PACK["folders"].get(key, [])
 
 
 # ── Data: clip pools and on-the-fly mixing ───────────────────────────────────
@@ -150,23 +224,18 @@ class ClipPool:
     def _scan_aligned(self):
         """Time-aligned stems: {(dataset, track): {window: [(cat_idx, path, source)]}}."""
         tracks = {}
-        if not self.aligned_dir or not os.path.isdir(self.aligned_dir):
+        if not self.aligned_dir or not (PACK_NAME or os.path.isdir(self.aligned_dir)):
             return tracks
         for folder_cat in FOLDER_CATS:
             cat_dir = os.path.join(self.aligned_dir, folder_cat)
-            if not os.path.isdir(cat_dir):
-                continue
-            with os.scandir(cat_dir) as entries:
-                for e in entries:
-                    if not e.name.endswith(".wav"):
-                        continue
-                    parts = e.name[:-4].split("__")
-                    if len(parts) != 4:
-                        continue
-                    dataset, track, source, window = parts
-                    cat_idx = CATEGORIES.index(effective_cat(folder_cat, source))
-                    tracks.setdefault((dataset, track), {}).setdefault(window, []).append(
-                        (cat_idx, e.path, dataset + "__" + source))
+            for e in list_clips(cat_dir):
+                parts = e.name[:-4].split("__")
+                if len(parts) != 4:
+                    continue
+                dataset, track, source, window = parts
+                cat_idx = CATEGORIES.index(effective_cat(folder_cat, source))
+                tracks.setdefault((dataset, track), {}).setdefault(window, []).append(
+                    (cat_idx, e.path, dataset + "__" + source))
         return tracks
 
     def refresh(self):
@@ -202,23 +271,18 @@ class ClipPool:
         for pool_idx, root in enumerate(self.pool_dirs):
             for folder_cat in FOLDER_CATS:
                 cat_dir = os.path.join(root, folder_cat)
-                if not os.path.isdir(cat_dir):
-                    continue
-                with os.scandir(cat_dir) as entries:
-                    for e in entries:
-                        if not e.name.endswith(".wav"):
-                            continue
-                        source = clip_source(e.name)
-                        cat    = effective_cat(folder_cat, source)
-                        if is_val_source(source):
-                            # held out everywhere; datasets still growing stay
-                            # out of the fixed validation set
-                            if not source.startswith(VAL_EXCLUDE_PREFIXES):
-                                val[cat].setdefault(source, []).append(e.path)
-                        elif source in reserved:
-                            continue          # belongs to a held-out coherent track
-                        else:
-                            train[cat].setdefault(source, []).append(e.path)
+                for e in list_clips(cat_dir):
+                    source = clip_source(e.name)
+                    cat    = effective_cat(folder_cat, source)
+                    if is_val_source(source):
+                        # held out everywhere. Slakh is kept out of validation for the
+                        # original stems, but it is the main source of the split-off ones
+                        if cat in PARENT_CAT or not source.startswith(VAL_EXCLUDE_PREFIXES):
+                            val[cat].setdefault(source, []).append(e.path)
+                    elif source in reserved:
+                        continue          # belongs to a held-out coherent track
+                    else:
+                        train[cat].setdefault(source, []).append(e.path)
         self.train = self._index(train, balance_origins=True)
         self.val   = self._index(val,   balance_origins=False)   # keeps the validation set fixed
 
@@ -312,6 +376,9 @@ def sample_coherent(rng, pool):
 
 
 def load_clip(path):
+    if PACK_NAME:
+        pack = _pack()
+        return pack["data"][pack["index"][path]].astype(np.float32) / 32768.0
     try:
         audio, _ = sf.read(path, dtype="float32")
     except Exception:
@@ -666,16 +733,16 @@ def train():
         print("Fine-tuning " + CHECKPOINT_NAME + " from the weights of " + init_path)
         ckpt = torch.load(init_path, map_location=DEVICE)
         state, own = ckpt["model"], model.state_dict()
+        old_cats = list(ckpt.get("categories") or CATEGORIES[:8])
         for key, old in list(state.items()):
             new = own[key]
             if old.shape != new.shape:
                 # more output stems than the checkpoint: the output layer is stem-major,
-                # so the extra stems start as copies of the first one (percussion)
-                per   = new.shape[0] // N_STEMS
-                assert old.shape[0] % per == 0 and old.shape[1:] == new.shape[1:], key
-                extra = [old[:per]] * (N_STEMS - old.shape[0] // per)
-                state[key] = torch.cat([old] + extra, dim=0)
-                print("  widened " + key + " " + str(tuple(old.shape)) + " -> " + str(tuple(state[key].shape)))
+                # so each new stem starts as a copy of the one it is split from
+                per = new.shape[0] // N_STEMS
+                assert old.shape[0] == per * len(old_cats) and old.shape[1:] == new.shape[1:], key
+                rows = [old_cats.index(c if c in old_cats else PARENT_CAT[c]) for c in CATEGORIES]
+                state[key] = torch.cat([old[i * per:(i + 1) * per] for i in rows], dim=0)
         model.load_state_dict(state)
         del ckpt
     else:

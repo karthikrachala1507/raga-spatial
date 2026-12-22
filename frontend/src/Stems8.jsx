@@ -268,6 +268,10 @@ export default function Stems8View({ api, jobId, result, onTime, motionOn }) {
               ? "Vocals from BS-Roformer, instruments from the custom model"
               : "All stems from the custom model"}
             {result.model_epoch ? " (epoch " + result.model_epoch + ")" : ""}
+            {result.separation_mode === "pure" && (
+              <div className="error-msg">The graphics card was busy, so the weaker voice separation was used.
+                Close other programs that use it and process the song again.</div>
+            )}
           </div>
           {stems.map((s) => {
             const m = mix[s.name]

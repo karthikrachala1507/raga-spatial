@@ -23,12 +23,13 @@ SPREAD_MIN    = 0.20
 SWING         = 0.25
 MOVING_FRAC   = 0.50
 MIN_SHARE     = 0.05
-AZ_PER_PAN    = 60.0
-AZ_MAX        = 70.0
+AZ_PER_PAN    = 85.0
+AZ_MAX        = 100.0
 SMOOTH_SEC    = 2.0
 MIN_EVENT_SEC = 2.0
-MELODIC       = ("wind", "plucked_strings", "bowed_strings", "keys_synth")
-MOVE_WEIGHT   = {"wind": 1.3, "plucked_strings": 1.1, "bowed_strings": 1.0, "keys_synth": 0.7}
+MELODIC       = ("wind", "plucked_strings", "guitar", "bowed_strings", "brass", "keys_synth", "synth")
+MOVE_WEIGHT   = {"wind": 1.3, "plucked_strings": 1.1, "guitar": 1.0,
+                 "bowed_strings": 1.0, "brass": 1.0, "keys_synth": 0.7, "synth": 0.8}
 
 FRAME_SEC      = 0.1
 MIN_PHRASE_SEC = 4.0
@@ -38,11 +39,11 @@ LEAD_RATIO     = 0.35      # stem power vs the other melodic + folk stems
 VOICE_RATIO    = 0.5       # voice must be quieter than this times the stem
 MIN_VOICED     = 0.45      # share of frames with a clear pitch
 MIN_RANGE_ST   = 3.0       # semitones: less than this is a held note or drone
-MAX_COVERAGE   = 0.35      # of the song
+MAX_COVERAGE   = 0.45      # of the song
 SPACING_SEC    = 4.0       # rest between two moving passages
-SWEEP_MIN      = 28.0      # degrees either side of the stem's place
-SWEEP_MAX      = 60.0
-MAX_SPEED      = 80.0      # degrees per second
+SWEEP_MIN      = 45.0      # degrees either side of the stem's place
+SWEEP_MAX      = 85.0
+MAX_SPEED      = 110.0      # degrees per second
 EASE_SEC       = 1.5
 
 
@@ -220,7 +221,7 @@ def detect_real_motion(audio_path, sr, separation, duration_sec, plan, levels, l
         if c["tune"] is not None:
             st, step, _, span = c["tune"]
             centre = 0.5 * (np.percentile(st, 92) + np.percentile(st, 8))
-            width = np.clip(20.0 + 4.0 * span, SWEEP_MIN, SWEEP_MAX)
+            width = np.clip(33.0 + 5.5 * span, SWEEP_MIN, SWEEP_MAX)
             curve = np.clip((st - centre) / (0.5 * span), -1.0, 1.0) * width
             off += np.interp(t - c["start"], np.arange(len(st)) * step, curve)
             how.append("follows_melody")

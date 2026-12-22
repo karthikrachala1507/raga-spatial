@@ -236,12 +236,23 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
     mode        = os.environ.get("RAGA_SEP8_MODE", "auto")
     want_hybrid = (mode == "hybrid"
                    or (mode == "auto" and separator_2stem.is_usable()))
+    # the original in stereo, at the scale of the normalised mono signal
+    from core import audio_io
+    stereo, side = None, None
+    try:
+        x, _ = audio_io.load(audio_path, sr, mono=False)
+        if x.ndim == 2 and x.shape[0] >= 2:
+            peak   = float(np.abs(x[:2].mean(axis=0)).max()) or 1.0
+            stereo = (x[:2] / peak).astype(np.float32)
+            side   = (stereo[0] - stereo[1]) * 0.5
+    except Exception as e:
+        print("[Pipeline] Stereo not available (" + str(e) + ")")
     two_stem = {}
     if want_hybrid:
         try:
             _progress(2, "Extracting vocals (BS-Roformer)...")
             from core.separator_2stem import separate_stems
-            two_stem = separate_stems(audio, sr, job_id)
+            two_stem = separate_stems(audio if stereo is None else stereo, sr, job_id)
         except Exception as e:
             print("[Pipeline] BS-Roformer failed (" + str(e) + "), using the 8-stem model alone")
             two_stem = {}
@@ -250,6 +261,7 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
         vocals_path       = two_stem.get("vocals"),
         instrumental_path = two_stem.get("instrumental"),
         progress          = lambda msg: _progress(2, msg),
+        side              = side,
     )
     stems  = sep["audio"]
     levels = spatial_8stem.stem_levels(stems, sr)
@@ -285,11 +297,7 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
     motion_events  = []
     plan = spatial_8stem.plan_layout(active)
     real_traj, real_moving, real_report = {}, {}, {}
-    sides = {}
-    try:
-        sides = separator_8stem.stereo_sides(audio_path, sr, sep)
-    except Exception as e:
-        print("[Pipeline] Stereo ambience not available (" + str(e) + ")")
+    sides = sep["sides"]
     if motion is not False:
         # core/real_motion.py decides if, where and how this song moves
         try:
