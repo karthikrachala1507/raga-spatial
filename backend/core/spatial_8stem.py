@@ -128,6 +128,9 @@ def stem_levels(stems, sr):
     return info
 
 
+GENERIC_LABELS = ("musical instrument", "music")     # true of every stem, says nothing
+
+
 def name_instruments(stem_name, detection_windows, top_n=3):
     """Top BEATs labels of a stem that belong to its instrument family."""
     words  = FAMILY_WORDS.get(stem_name, [])
@@ -136,6 +139,8 @@ def name_instruments(stem_name, detection_windows, top_n=3):
         for det in window.get("detections", []):
             label = det["label"]
             low   = label.lower()
+            if low in GENERIC_LABELS:
+                continue
             if any(w in low for w in words):
                 scores[label] = scores.get(label, 0.0) + det["confidence"]
                 counts[label] = counts.get(label, 0) + 1

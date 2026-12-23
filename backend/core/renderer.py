@@ -412,7 +412,7 @@ def _run_8stem_pipeline(audio_path, job_id, audio, sr, duration_sec,
             "available":   motion_wav is not None,
             "recommended": motion_wav is not None,
             "spatial_wav": motion_wav,
-            "reason":      (str(len(motion_events)) + " passages where an instrument leads the music"
+            "reason":      (str(len({ev["start_sec"] for ev in motion_events})) + " passage(s) where an instrument leads the music"
                             if motion_events else
                             "no passage where an instrument leads with a moving tune, so everything stays still"),
         },

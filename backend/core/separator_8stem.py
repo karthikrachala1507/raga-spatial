@@ -57,15 +57,20 @@ WIND_CANDIDATES = [
 ]
 WIND_GAIN   = 2.0
 
-# Guitar, brass, synth, organ and string section: v9 knows 14 stems. The models above decide how much of
-# the sound belongs to a family, v9 divides the family between its members
-# (training/compare_split.py compares this with using v9 alone).
-SPLIT_CANDIDATES = [
-    os.path.join(paths.APP_MODELS_DIR, "separator_v9_best.pt"),
+# Guitar, brass, synth, organ, string section and hand drums come from sw14 (core/sw14.py),
+# a pretrained model taught our 14 stems. On songs without the voice neither model is best
+# alone, but they make different mistakes: a weighted average per family beats either
+# (training/compare_sw14.py). sw14 also divides each family between its members.
+SW14_CANDIDATES = [
+    os.path.join(paths.APP_MODELS_DIR, "sw14.pt"),
 ]
-FAMILIES = {"plucked_strings": ("guitar",), "wind": ("brass",), "keys_synth": ("synth", "organ"),
-            "bowed_strings": ("string_section",),
-            "percussion": ("hand_percussion",)}
+FAMILIES = {"percussion": ("hand_percussion",), "plucked_strings": ("guitar",),
+            "bowed_strings": ("string_section",), "wind": ("brass",),
+            "keys_synth": ("synth", "organ"), "bass": (), "folk_texture": ()}
+# how much of a family's total comes from sw14, chosen on the clips that followed the training;
+# on 161 untouched mixes: 4.7 -> 7.4 dB (put together), 9.2 -> 9.2 dB (real recordings)
+SW14_SHARE = {"percussion": 0.4, "plucked_strings": 0.75, "bowed_strings": 0.5, "wind": 0.75,
+              "keys_synth": 0.5, "bass": 0.6, "folk_texture": 0.75}
 
 MODEL_SR    = 16000
 CHUNK       = MODEL_SR * 10        # the model was trained on 10 s chunks
@@ -112,40 +117,61 @@ def find_wind_model():
     return next((p for p in WIND_CANDIDATES if os.path.exists(p)), None)
 
 
-def find_split_model():
-    if os.environ.get("RAGA_SEP8_MODEL"):
+def find_sw14():
+    if os.environ.get("RAGA_SEP8_MODEL") or os.environ.get("RAGA_SW14") == "0":
         return None
-    return next((p for p in SPLIT_CANDIDATES if os.path.exists(p)), None)
+    from core import separator_sw
+    if separator_sw.find_model() is None:          # the pretrained part it is built on
+        return None
+    return next((p for p in SW14_CANDIDATES if os.path.exists(p)), None)
 
 
-def split_families(estimates, names, helper_out, helper_names):
+def blend_families(estimates, names, new, new_names, share=None):
     """
-    Divide each family stem between its members. estimates: (k, n) for names.
-    helper_out: (m, n) from the 14-stem model. Returns (estimates, names) with the
-    members added; the power of parent and members together stays the parent's.
+    estimates: (k, n) of the custom models for names. new: (14, n) from sw14.
+    Each family total is a weighted average of both models; sw14 divides it between the
+    members. Stems outside the families (the voice) are left alone.
+    Returns (estimates, names) with the new members added.
     """
+    share  = SW14_SHARE if share is None else share
     window = torch.hann_window(1024)
 
     def tf(x):
         return torch.stft(torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)),
                           1024, 256, window=window, return_complex=True)
+    n = estimates.shape[1]
     estimates, names = list(estimates), list(names)
     for parent, members in FAMILIES.items():
-        members = [m for m in members if m in helper_names and m not in names]
-        if parent not in names or parent not in helper_names or not members:
+        family = [parent] + [m for m in members if m not in names]
+        if parent not in names:
             continue
-        family = [parent] + members
-        power  = torch.stack([tf(helper_out[helper_names.index(c)]).abs() ** 2 for c in family])
-        shares = power / (power.sum(dim=0, keepdim=True) + 1e-12)
-        i      = names.index(parent)
-        whole, total = tf(estimates[i]), estimates[i]
-        parts  = [torch.istft(whole * shares[j + 1].sqrt(), 1024, 256, window=window,
-                              length=len(total)).numpy() for j in range(len(members))]
-        estimates[i] = torch.istft(whole * shares[0].sqrt(), 1024, 256, window=window,
-                                   length=len(total)).numpy()
-        estimates += parts
-        names     += members
+        i, g   = names.index(parent), share[parent]
+        parts  = torch.stack([tf(new[new_names.index(c)][:n]) for c in family])
+        whole  = (1.0 - g) * tf(estimates[i]) + g * parts.sum(dim=0)
+        power  = parts.abs() ** 2
+        gains  = (power / (power.sum(dim=0, keepdim=True) + 1e-12)).sqrt()
+        out    = [torch.istft(whole * gains[j], 1024, 256, window=window, length=n).numpy()
+                  for j in range(len(family))]
+        estimates[i] = out[0]
+        estimates += out[1:]
+        names     += family[1:]
     return np.stack(estimates), names
+
+
+def run_sw14(path, source, side, sr, device, n16, progress=None):
+    """sw14 on the stereo sound (mid and side given). Returns ((14, n16), stem names)."""
+    from core import sw14
+    side  = np.zeros_like(source) if side is None else np.pad(side, (0, max(0, len(source) - len(side))))[:len(source)]
+    audio = np.stack([source + side, source - side])
+    if sr != sw14.SR:
+        audio = soxr.resample(audio.T, sr, sw14.SR).T
+    model = sw14.load_model(device, path)
+    try:
+        out = sw14.separate_16k(model, audio, device, progress=progress)
+        return np.pad(out, ((0, 0), (0, max(0, n16 - out.shape[1]))))[:, :n16], model.categories
+    finally:
+        del model
+        torch.cuda.empty_cache()
 
 
 def load_model(device, path=None):
@@ -381,16 +407,15 @@ def separate_8stems(audio, sr, job_id, vocals_path=None, instrumental_path=None,
         except Exception as e:
             print("[Separator8] Wind helper not used (" + str(e) + ")")
     estimates  = estimates[[model.categories.index(c) for c in names]]
-    split_path = find_split_model()
-    if split_path:
+    sw14_path = find_sw14()
+    if sw14_path and device == "cuda":             # minutes per song on a CPU
         try:
-            helper, _ = load_model(device, split_path)
             if progress:
-                progress("Splitting guitar, brass, synth, organ and strings...")
-            estimates, names = split_families(estimates, names,
-                                              infer_16k(helper, source_16k, device), helper.categories)
+                progress("14-stem model: guitar, brass, synth, organ, strings, hand drums...")
+            new, new_names = run_sw14(sw14_path, source, side, sr, device, estimates.shape[1], progress)
+            estimates, names = blend_families(estimates, names, new, new_names)
         except Exception as e:
-            print("[Separator8] 14-stem split not used (" + str(e) + ")")
+            print("[Separator8] 14-stem model not used (" + str(e) + ")")
     stems, shares = fullband_stems(source, estimates, sr)
 
     audio_out = {name: stems[i] for i, name in enumerate(names)}

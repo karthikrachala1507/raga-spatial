@@ -69,6 +69,19 @@ def units():
     results.append(check("full-band stems add back up to the input", err < 1e-4, "max error %.1e" % err))
     results.append(check("a near-silent stem is treated as absent", shares[3] == 0.0))
 
+    # app and sw14 agree on every family: the members must share it as sw14 says
+    r    = np.random.RandomState(3)
+    new  = r.randn(len(separator_8stem.CATEGORIES), 32000).astype(np.float32) * 0.1
+    cats = separator_8stem.CATEGORIES
+    new[cats.index("guitar")] = 0.0
+    old  = np.stack([new[[cats.index(c) for c in (f,) + m]].sum(0) for f, m in separator_8stem.FAMILIES.items()])
+    est, names = separator_8stem.blend_families(old, list(separator_8stem.FAMILIES), new, cats)
+    results.append(check("blending gives all 13 instrument stems", sorted(names) == sorted(set(cats) - {"vocals"})))
+    results.append(check("a stem sw14 does not hear stays silent", rms(est[names.index("guitar")]) < 1e-6))
+    whole = est[names.index("plucked_strings")]
+    results.append(check("a family with one member present keeps its sound",
+                         float(np.abs(whole - old[1])[1024:-1024].max()) < 1e-4))
+
     import subprocess
     from core import audio_io
     src = os.path.join(_BACKEND, "tests", "test_song.flac")

@@ -10,8 +10,10 @@ A stem moves only during a passage where it really leads the music:
 
 The movement follows the music: the source swings with the pitch of the phrase
 (higher notes to one side, lower notes to the other) plus whatever panning the
-original has, so no two passages move alike. Only one stem moves at a time, the
-strongest passages win, and at most MAX_COVERAGE of the song has motion. A song
+original has, so no two passages move alike. Stems of one family (guitar and
+plucked, bowed and string section, ...) count as one instrument: the separation may
+divide one tune between them, so they are judged and moved together. Only one
+family moves at a time, the strongest passages win, and at most MAX_COVERAGE of the song has motion. A song
 with no such passage gets no motion at all.
 
 Vocals, bass and drums are never moved.
@@ -33,12 +35,17 @@ MOVE_WEIGHT   = {"wind": 1.3, "plucked_strings": 1.1, "guitar": 1.0,
                  "bowed_strings": 1.0, "brass": 1.0, "keys_synth": 0.7, "synth": 0.8,
                  "organ": 0.7, "string_section": 0.8}
 
+FAMILY        = (("wind", "brass"), ("plucked_strings", "guitar"), ("bowed_strings", "string_section"),
+                 ("keys_synth", "synth", "organ"))
+MEMBER_SHARE  = 0.2        # a member with less of the passage than this stays where it is
+TUNE_HZ       = 250.0      # folk drums below this do not compete with a melody
+
 FRAME_SEC      = 0.1
 MIN_PHRASE_SEC = 4.0
 MAX_GAP_SEC    = 2.5       # breaths inside a phrase do not end it
 MAX_PHRASE_SEC = 30.0
 LEAD_RATIO     = 0.35      # stem power vs the other melodic + folk stems
-VOICE_RATIO    = 0.5       # voice must be quieter than this times the stem
+VOICE_RATIO    = 1.0       # voice must be quieter than this times the stem
 MIN_VOICED     = 0.45      # share of frames with a clear pitch
 MIN_RANGE_ST   = 3.0       # semitones: less than this is a held note or drone
 MAX_COVERAGE   = 0.45      # of the song
@@ -97,14 +104,23 @@ def _smooth(x, width):
     return np.convolve(x, np.ones(width) / width, mode="same")
 
 
-def find_phrases(audio, name, sr):
-    """[(start_sec, end_sec, dominance)] where stem `name` leads while the voice rests."""
+def stem_powers(audio, sr):
+    """Smoothed power of every stem per FRAME_SEC; folk / texture without its drum hits."""
+    from scipy.signal import butter, sosfilt
     power = {k: _smooth(_frame_power(v, sr), 1.0 / FRAME_SEC) for k, v in audio.items()}
-    own = power[name]
-    zero = np.zeros_like(own)
-    others = sum((power[k] for k in MELODIC + ("folk_texture",) if k in power and k != name), zero)
+    if "folk_texture" in audio:
+        high = sosfilt(butter(4, TUNE_HZ, "highpass", fs=sr, output="sos"), audio["folk_texture"])
+        power["folk_tune"] = _smooth(_frame_power(high, sr), 1.0 / FRAME_SEC)
+    return power
+
+
+def find_phrases(power, family):
+    """[(start_sec, end_sec, dominance)] where the family leads while the voice rests."""
+    total = sum((v for k, v in power.items() if k != "folk_tune"), 0.0)
+    zero = np.zeros_like(total)
+    own = sum((power[k] for k in family), zero)
+    others = sum((power[k] for k in MELODIC + ("folk_tune",) if k in power and k not in family), zero)
     voice = power.get("vocals", zero)
-    total = sum(power.values(), zero)
     floor = 0.01 * np.percentile(total, 95)                    # -20 dB under the loud parts
     lead = (own > floor) & (own > LEAD_RATIO * others) & (voice < VOICE_RATIO * own)
 
@@ -172,32 +188,39 @@ def detect_real_motion(audio_path, sr, separation, duration_sec, plan, levels, l
     """
     audio = separation["audio"]
     candidates, report = [], {}
-    for name in MELODIC:
-        if name not in plan or name not in audio or not levels.get(name, {}).get("active"):
+    power = stem_powers(audio, sr)
+    for members in FAMILY:
+        family = [m for m in members if m in plan and m in audio and levels.get(m, {}).get("active")]
+        if not family:
             continue
-        pan = None
-        if sides and name in sides:
-            mid, side = audio[name], sides[name]
-            pan = analyse_stem(mid + side, mid - side, sr)
-        phrases = find_phrases(audio, name, sr)
+        pans = {}
+        for m in family:
+            if sides and m in sides:
+                pans[m] = analyse_stem(audio[m] + sides[m], audio[m] - sides[m], sr)
+        whole = sum(audio[m] for m in family)
+        phrases = find_phrases(power, family)
         kept = 0
         for start, end, dom in phrases:
             i0, i1 = int(start * sr), int(end * sr)
-            tune = melody_of(audio[name][i0:i1], sr, name)
-            real = 0.0
+            f0, f1 = int(start / FRAME_SEC), int(end / FRAME_SEC)
+            loud = {m: float(power[m][f0:f1].sum()) for m in family}
+            lead = max(family, key=loud.get)
+            movers = [m for m in family if loud[m] >= MEMBER_SHARE * sum(loud.values())]
+            tune = melody_of(whole[i0:i1], sr, lead)
+            real, pan = 0.0, pans.get(lead)
             if pan is not None:
                 a, b = int(start / HOP_SEC), max(int(end / HOP_SEC), int(start / HOP_SEC) + 1)
                 real = float(pan["swing_t"][a:b].mean()) if len(pan["swing_t"][a:b]) else 0.0
             melodic = (tune is not None and tune[2] >= MIN_VOICED and tune[3] >= MIN_RANGE_ST)
             if not melodic and real < 0.5:
                 continue                                        # drone / noise: stays still
-            score = MOVE_WEIGHT[name] * dom * ((tune[2] * min(tune[3] / 12.0, 1.0)) if melodic else 0.2)
+            score = MOVE_WEIGHT[lead] * dom * ((tune[2] * min(tune[3] / 12.0, 1.0)) if melodic else 0.2)
             score = (score + 0.3 * real) * min(end - start, 12.0)
-            candidates.append({"score": score, "stem": name, "start": start, "end": end,
+            candidates.append({"score": score, "stem": lead, "movers": movers, "start": start, "end": end,
                                "tune": tune if melodic else None, "pan": pan if real >= 0.5 else None})
             kept += 1
-        report[name] = {"lead_phrases": len(phrases), "musical_phrases": kept,
-                        "original_pans": bool(pan is not None and pan["moving"])}
+        report["+".join(family)] = {"lead_phrases": len(phrases), "musical_phrases": kept,
+                                    "original_pans": any(p is not None and p["moving"] for p in pans.values())}
 
     chosen, used = [], 0.0
     for c in sorted(candidates, key=lambda c: -c["score"]):
@@ -234,14 +257,15 @@ def detect_real_motion(audio_path, sr, separation, duration_sec, plan, levels, l
         off = np.clip(off, -AZ_MAX, AZ_MAX)
         off *= np.clip(np.minimum(t - c["start"], c["end"] - t) / EASE_SEC, 0.0, 1.0)
         off = _limit_speed(off, MAX_SPEED * trajectory_res_sec)
-        offsets.setdefault(name, np.zeros(grid_n))[mask] = off
-        moving.setdefault(name, np.zeros(grid_n, dtype=bool))[mask] = True
-        events.append({"start_sec": round(c["start"], 1), "end_sec": round(c["end"], 1),
-                       "duration_sec": round(c["end"] - c["start"], 1),
-                       "type": "lead phrase", "spatial_motion": "+".join(how),
-                       "dominant_instrument": labels.get(name, name),
-                       "confidence": round(min(c["score"] / 12.0, 1.0), 2),
-                       "pitch_sequence": [], "stem": name})
+        for m in c["movers"]:
+            offsets.setdefault(m, np.zeros(grid_n))[mask] = off
+            moving.setdefault(m, np.zeros(grid_n, dtype=bool))[mask] = True
+            events.append({"start_sec": round(c["start"], 1), "end_sec": round(c["end"], 1),
+                           "duration_sec": round(c["end"] - c["start"], 1),
+                           "type": "lead phrase", "spatial_motion": "+".join(how),
+                           "dominant_instrument": labels.get(m, m),
+                           "confidence": round(min(c["score"] / 12.0, 1.0), 2),
+                           "pitch_sequence": [], "stem": m})
 
     trajectories = {name: ((float(plan[name]["azimuth"]) + off) % 360.0).astype(np.float32)
                     for name, off in offsets.items()}

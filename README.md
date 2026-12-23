@@ -1,7 +1,7 @@
 # Raga Spatial
 
 Spatial (binaural) audio for South Indian film music. Upload a song; the app
-splits it into 8 instrument stems, places each stem at its own direction and
+splits it into 14 instrument stems, places each stem at its own direction and
 depth around the listener, and plays the result on headphones with a live
 map and a stem mixer.
 
@@ -10,7 +10,7 @@ was tried, what failed and why, what data is used, and where things stand.
 It is written so that a person or an AI assistant can pick the project up
 without any other context.
 
-**Last updated: 13 November 2026.**
+**Last updated: 23 December 2026.**
 
 ---
 
@@ -20,7 +20,7 @@ without any other context.
 2. [Quick start](#2-quick-start)
 3. [Folder layout](#3-folder-layout)
 4. [How the app works](#4-how-the-app-works)
-5. [The 8 stems and where they sit](#5-the-8-stems-and-where-they-sit)
+5. [The 14 stems and where they sit](#5-the-14-stems-and-where-they-sit)
 6. [Models used](#6-models-used)
 7. [Training the 8-stem separator](#7-training-the-8-stem-separator)
 8. [Training data](#8-training-data)
@@ -39,20 +39,20 @@ without any other context.
 
 ## 1. Status at a glance
 
-State on 25 November 2026.
+State on 23 December 2026.
 
 | Part | State |
 |---|---|
 | App: upload, separation, instrument names, placement, binaural output, web page | Complete; tested end to end ([section 9d onward](#9d-reference-song-analysis-23-november-2026)). |
-| Stems | 9, placed by direction and depth, with a live mixer. |
+| Stems | 14, placed by direction and depth, with a live mixer ([section 5](#5-the-14-stems-and-where-they-sit)). |
 | Vocals | BS-Roformer (pre-trained), on by default when the GPU has room. |
-| Instruments | Custom model v5. v6, v7 and v8 were trained; none replaced it. |
+| Instruments | Our v5 (with v8's flute) blended with sw14, a pretrained model taught our 14 stems ([section 9f](#9f-14-stems-sw14-23-december-2026)). |
 | Motion | Automatic per song: only passages where an instrument leads; On/Off switch on the result page. |
 | Quality | 76% mean recall on 11 reference songs ([section 9e onward](#9e-real-song-scorecard-and-fine-tunes-v4-to-v6-23-24-november-2026)). Not studio quality. |
 | Training | Nothing is running. |
 
-**The honest summary:** the app works. The instrument split is usable for
-spatial placement but still misses instruments and bleeds on real songs,
+**The honest summary:** the app works. The instrument split is much better since
+23 December but still not studio quality: it bleeds on dense songs,
 especially for Indian instruments with no clean training data. Nobody has yet
 judged the output by ear against a checklist.
 
@@ -92,6 +92,8 @@ cd /d D:\raga-spatial\backend
 | Download the open datasets | `python data_tools\download_datasets.py` |
 | Turn downloaded datasets into training clips | `python data_tools\prepare_datasets.py` |
 | Cut multitrack datasets into time-aligned stems | `python data_tools\prepare_coherent.py` |
+| Train the 14-stem model (about 9 hours, resumable) | `start_train_sw14.bat` |
+| Compare it with the older models on held-out mixes | `set RAGA_PACK=pack12` then `python training\compare_sw14.py` |
 | Quick audio checks (about 1 minute) | `python tests\test_8stem.py` |
 | Whole pipeline on the test song | `python tests\test_8stem.py pipeline` |
 | Web API end to end (server, upload, every route) | `python tests\test_api.py` |
@@ -127,7 +129,9 @@ raga-spatial\
 │   ├── core\                  the audio pipeline
 │   │   ├── preprocess.py        load audio, tempo, onsets, chroma
 │   │   ├── separator_2stem.py   BS-Roformer: vocals + instrumental
-│   │   ├── separator_8stem.py   the custom model: 8 full-bandwidth stems
+│   │   ├── separator_8stem.py   blends the instrument models into full-bandwidth stems
+│   │   ├── sw14.py              the 14-stem model on a pretrained base
+│   │   ├── separator_sw.py      loads that pretrained base (BS-Roformer SW)
 │   │   ├── bsrnn.py             the 8-stem model itself
 │   │   ├── detector.py          BEATs: names the instruments in each stem
 │   │   ├── real_motion.py       movement measured in the original stereo
@@ -135,11 +139,13 @@ raga-spatial\
 │   │   ├── audioset_labels.csv  Google's public AudioSet class names (fills the label gaps)
 │   │   ├── motion.py            finds melodic runs that should move in space
 │   │   ├── spatial.py           positions by instrument label (2-stem path)
-│   │   ├── spatial_8stem.py     the 8 positions, depth layers and rendering
+│   │   ├── spatial_8stem.py     the 14 positions, depth layers and rendering
 │   │   ├── hrtf.py              binaural (HRTF) rendering and distance effects
 │   │   └── renderer.py          runs the whole pipeline for one song
 │   ├── training\
 │   │   ├── train_separator.py     trains the 8-stem model
+│   │   ├── train_sw14.py          teaches the pretrained model our 14 stems
+│   │   ├── compare_sw14.py        scores the ways to combine it with v5
 │   │   ├── evaluate_validation.py scores a checkpoint in dB
 │   │   └── evaluate_separator.py  writes the 8 stems of a real song
 │   ├── data_tools\
@@ -207,8 +213,8 @@ binaural mix (WAV) + one binaural file per stem (MP3) + 8 dry stems (WAV) + JSON
 **Step 2 in detail.** There are two modes:
 
 - **hybrid (default since 25 Nov 2026):** BS-Roformer takes the vocals out of
-  the song and the custom model splits the rest. Used when at least 4 GB of GPU
-  memory is free.
+  the song; v5, v8 and sw14 together split the rest into 13 stems. Used when at
+  least 4 GB of GPU memory is free. If sw14 cannot run, the 8 stems of v5 remain.
 - **pure:** all stems come from the custom model. Used when the GPU is busy or
   absent, or with `RAGA_SEP8_MODE=pure`.
 
@@ -228,7 +234,7 @@ decide what share of each time-frequency cell belongs to each stem. Those
 shares (soft masks that add up to 1) are applied to the original 44.1 kHz
 audio. Above 7.5 kHz, where the model cannot see, each stem gets the share it
 holds in the 4 to 7.5 kHz band at that moment. Two consequences: stems keep
-the full bandwidth, and the 8 stems always add back up to the original song.
+the full bandwidth, and the stems always add back up to the original song.
 
 **Step 6 in detail.** For each stem: lower the level and roll off the highs
 according to its distance, convolve with the HRTF for its direction, add a
@@ -249,7 +255,8 @@ Its limit: every instrument sits in one "instrumental" stem at one position.
 | `RAGA_FORCE_2STEM=1` | use the 2-stem path even if an 8-stem model exists |
 | `RAGA_SKIP_DETECT=1` | skip BEATs instrument naming (faster) |
 | `RAGA_DEVICE=cpu` or `cuda` | force where the 8-stem model runs |
-| `RAGA_SEP8_MODEL=<path>` | use a specific checkpoint |
+| `RAGA_SEP8_MODEL=<path>` | use a specific checkpoint, on its own |
+| `RAGA_SW14=0` | do not use the 14-stem model |
 | `RAGA_DATA_DIR=<path>` | keep the data folder somewhere else |
 
 By default the 8-stem model uses the GPU only if at least 3 GB is free, so
@@ -272,7 +279,7 @@ the app still works (on CPU, slower) while training is running.
 
 - `App.jsx`: upload, progress, the 2-stem result view, motion timeline.
   A finished job can be reopened with `?job=<id>` in the address bar.
-- `Stems8.jsx`: the 8-stem view. A map with 8 depth rings where each stem
+- `Stems8.jsx`: the 8-stem view. A map with 14 depth rings where each stem
   is a dot that grows with its level and follows its motion path, and a
   mixer with volume, mute, solo and download per stem. All binaural stems are
   decoded into memory and played together through the Web Audio API, so the
@@ -280,7 +287,7 @@ the app still works (on CPU, slower) while training is running.
 
 ---
 
-## 5. The 8 stems and where they sit
+## 5. The 14 stems and where they sit
 
 Direction: 0° is front, 90° right, 180° rear, 270° left.
 Depth: 0 is nearest, 1 is farthest. Layer 1 is closest to the listener.
@@ -289,12 +296,18 @@ Depth: 0 is nearest, 1 is farthest. Layer 1 is closest to the listener.
 |---|---|---|---|---|
 | 1 | Vocals (`vocals`) | voice, humming, chorus | 0° front | 0.20 |
 | 2 | Plucked strings (`plucked_strings`) | veena, sitar, guitar, mandolin, santoor | 315° front-left | 0.35 |
-| 3 | Wind (`wind`) | bansuri, nadaswaram, shehnai, flute, sax, brass | 45° front-right | 0.45 |
-| 4 | Keys / synth (`keys_synth`) | piano, harmonium, synth, tanpura drone | 30° front-right | 0.50 |
-| 5 | Bowed strings (`bowed_strings`) | violin, viola, cello, string section | 225° rear-left | 0.60 |
-| 6 | Percussion (`percussion`) | tabla, mridangam, ghatam, kanjira, drums, thavil | 180° rear | 0.65 |
-| 7 | Bass (`bass`) | bass guitar, 808, sub | 135° rear-right | 0.75 |
-| 8 | Folk / texture (`folk_texture`) | dappu, parai, dhol, kombu, atmosphere | 270° left | 0.85 |
+| 3 | Guitar (`guitar`) | acoustic, electric and distorted guitar | 290° left | 0.40 |
+| 4 | Wind (`wind`) | bansuri, nadaswaram, shehnai, flute, sax, brass | 45° front-right | 0.45 |
+| 5 | Keys (`keys_synth`) | piano, electric piano, bells, tanpura drone | 30° front-right | 0.50 |
+| 6 | Organ / Harmonium (`organ`) | organ, harmonium, accordion, harmonica | 60° front-right | 0.52 |
+| 7 | Hand percussion (`hand_percussion`) | tabla, mridangam, ghatam, kanjira, dholak, thavil | 120° rear-right | 0.55 |
+| 8 | Bowed strings (`bowed_strings`) | solo violin, viola, cello | 225° rear-left | 0.60 |
+| 9 | Brass (`brass`) | trumpet, trombone, horn, brass section | 85° right | 0.62 |
+| 10 | Drums (`percussion`) | drum kit, electronic drums, cymbals | 180° rear | 0.65 |
+| 11 | String section (`string_section`) | orchestral strings, string pads | 250° left | 0.70 |
+| 12 | Bass (`bass`) | bass guitar, 808, sub | 135° rear-right | 0.75 |
+| 13 | Synth / Pads (`synth`) | synth lead, pads, electronic ambience | 320° front-left | 0.80 |
+| 14 | Folk / Texture (`folk_texture`) | dappu, parai, dhol, kombu, atmosphere | 270° left | 0.85 |
 
 Set in `backend\core\spatial_8stem.py` (`STEM_LAYOUT`).
 
@@ -308,19 +321,21 @@ Bass, bowed strings, percussion and folk get a small level trim (+1 to +4 dB)
 so that pushing them back does not thin the mix. Bass gets no low-pass and no
 reverb.
 
-**Motion** (`core\real_motion.py`). A flute / wind, plucked, bowed or keys
-stem moves only during a passage where it leads while the voice rests and it
-plays a tune that rises and falls (or the original recording pans it). The
-movement follows that tune. One stem moves at a time, at most 35% of the song,
-and a song with no such passage stays still. The result page has an On/Off
-switch; both versions are rendered, so switching is instant.
+**Motion** (`core\real_motion.py`). A melodic stem moves only during a passage
+where it leads (at least as loud as the voice) and plays a tune that rises and
+falls, or the original recording pans it. The movement follows that tune. Stems
+of one family (guitar + plucked, bowed + string section, wind + brass, keys +
+synth + organ) are judged and moved together, because the separation may divide
+one tune between them. One family moves at a time, at most 45% of the song, and
+a song with no such passage stays still. The result page has an On/Off switch;
+both versions are rendered, so switching is instant.
 
 **Levels.** Every stem keeps the level it has in the original song (vocals 1 dB
 lower so the backing comes through). Below 180 Hz the sound bypasses the HRTF,
 the HRTF set is diffuse-field equalised, the original stereo ambience is added
 back to each stem, and stems too small to list are merged into a backing stem.
 
-Why 8 category stems and not one per instrument: separating 132 individual
+Why category stems and not one per instrument: separating 132 individual
 instruments was judged infeasible on a 6 GB GPU. Instead, each category is
 one stem, and BEATs names the instruments inside it.
 
@@ -333,12 +348,9 @@ one stem, and BEATs names the instruments inside it.
 | BS-Roformer | `backend\models\model_bs_roformer_ep_317_sdr_12.9755.ckpt` | vocals + instrumental at 44.1 kHz | dim 512, depth 12. Downloaded, not trained here. |
 | BEATs | `backend\models\BEATs_iter3_plus_AS2M_finetuned_cpt2.pt` | names instruments (527 AudioSet classes) | Western bias; Carnatic vocals are sometimes labelled "Speech". |
 | MIT KEMAR HRTF | `backend\models\mit_kemar_normal_pinna.sofa` | binaural rendering | 710 directions, 512 taps, 44.1 kHz. |
-| Custom band-split RNN (v3) | `data\checkpoints\separator_v3_best.pt` | the 8 stems | Trained in this project. 9.5M parameters. |
-
-`backend\models\model_bs_roformer_ep_317_sdr_12.9755.ckpt` is also on disk.
-It is **not used**: it has dim 512 and cannot load into the dim 384 model.
-It caused a recurring error (see [section 12](#12-errors-met-and-how-they-were-fixed)).
-It can be deleted.
+| Custom band-split RNN (v5, v8) | `data\checkpoints\separator_v5_best.pt`, `separator_v8_best.pt` | instruments; v8 only for flute | Trained in this project. 9.5M parameters each. |
+| sw14 | `backend\models\sw14.pt` | instruments, 14 stems | Trained in this project on top of the next one. |
+| BS-Roformer SW | `backend\models\BS-Rofo-SW-Fixed.ckpt` | the frozen base of sw14 | Downloaded (huggingface.co/enerjazzer/BS-ROFO-SW-Fixed). **Licence unclear, possibly non-commercial: settle it before selling the app.** |
 
 ### The custom model (`core\bsrnn.py`)
 
@@ -805,6 +817,52 @@ No violin and no flute-free mix was mistaken for flute.
 
 ---
 
+## 9f. 14 stems: sw14 (23 December 2026)
+
+Five fine-tunes of our own network (v4 to v8) all stayed within 0.1 dB of v3 on
+held-out songs: the network was the limit, not the data. sw14 (`core\sw14.py`)
+starts from BS-Roformer SW, a pretrained 6-stem model. Its first 9 blocks are
+frozen; the last 3 and 14 new output layers were trained on our clips (16,000
+steps, about 9 hours). The clips are 16 kHz, so it works below 8.3 kHz and the
+full-bandwidth trick of [section 4](#4-how-the-app-works) covers the rest.
+
+Scored the way the app uses it, on songs whose voice is already removed, and on
+161 held-out mixes used for nothing else (median SDR in dB):
+
+| | v5 + v8 | sw14 alone | blend (in the app) |
+|---|---|---|---|
+| Mixes put together from single recordings | 4.7 | 7.0 | **7.4** |
+| Real recordings (mostly Carnatic) | 9.2 | 8.7 | **9.2** |
+| Guitar + plucked | 3.8 | 8.3 | **8.3** |
+| Keys, synth, organ | 5.5 | 8.2 | **8.2** |
+| Wind + brass | 6.3 | 8.3 | **8.8** |
+| Bass | 5.9 | 8.4 | **8.1** |
+| Bowed + string section | 7.0 | 7.2 | **7.7** |
+| Drums + hand percussion | 7.5 | 6.8 | **7.6** |
+| Folk / texture | 3.0 | 3.8 | **3.8** |
+
+New stems in the blend: organ 9.8, hand percussion 7.7, string section 7.1,
+brass 5.9, guitar 5.8, synth 4.4 dB. Weakest: plucked strings 2.6 (often
+confused with guitar), folk 3.8, flute 3.9.
+
+The blend (`blend_families`) mixes the family totals of both models with fixed
+weights (`SW14_SHARE`, chosen on the clips that followed the training, not on the
+161), and sw14 divides each family between its members.
+
+**Trap:** sw14 was trained on 4 s pieces. On 10 s pieces it loses about 2 dB on
+drums. `separate_16k` uses overlapping 4 s pieces; keep it that way.
+
+MUSDB is left out of these scores because the pretrained model has probably
+heard it.
+
+**On "Raga of Revenge"** (first 130 s): 10 active stems. Folk / Texture still
+holds 46% of the energy; it is the song's low drum hits (half of it is below
+60 Hz), which the model hears as big folk drums. Splitting guitar from plucked
+strings had cost half of the motion; judging families together brought it from
+10% to 20% of the song.
+
+---
+
 ## 10. Experiments and measurements
 
 
@@ -982,7 +1040,7 @@ The project then sat untouched for five months.
 
 | # | Problem | Detail |
 |---|---|---|
-| 1 | **The model is good, not great** | Final: random 3.5 dB, coherent 6.6 dB. Keys 1.5 dB, plucked strings 3.1, folk 2.7 on random mixes. Gains over the last 60 epochs were small, so more epochs will not help much; better data or a bigger model would. |
+| 1 | **The split is good, not perfect** | See [section 9f](#9f-14-stems-sw14-23-december-2026). Plucked strings, folk and flute are the weakest stems; clean recordings of them would help most. |
 | 2 | Folk / texture swallowing real songs | **Fixed**: 4.2% of a real song at epoch 93, down from 64% ([section 14](#14-the-folk--texture-problem)). |
 | 3 | Nobody has listened yet | Every quality claim in this file is a measurement. The stems need human ears. |
 | 4 | Hybrid mode | **Fixed 25 Nov** ([section 12](#12-errors-met-and-how-they-were-fixed)); on by default. |
@@ -990,8 +1048,8 @@ The project then sat untouched for five months.
 | 6 | Tier 1 data is noisy | YouTube "solos" with accompaniment, lossy previews. |
 | 7 | No clean data for several named instruments | veena, nadaswaram, thavil, bansuri, harmonium, dappu, parai. |
 | 8 | BEATs does not know Indian instruments | It names "Guitar" or "Drum machine"; it cannot say "veena" or "mridangam". (The raw-code gaps were filled on 22 Nov.) |
-| 9 | Model works at 16 kHz mono | Stems are full-band only through the mask trick in [section 4](#4-how-the-app-works). Above 7.5 kHz the split is approximate. Input is mono; the original stereo image is not used. |
-| 10 | Licences | Three datasets are non-commercial. |
+| 9 | Instrument models work at 16 kHz | Stems are full-band only through the mask trick in [section 4](#4-how-the-app-works). Above 7.5 kHz the split is approximate. |
+| 10 | Licences | Three datasets are non-commercial, and the licence of BS-Roformer SW (the base of sw14) is unclear. |
 | 11 | FreeSounds secret | Still needs rotating on the FreeSounds site. |
 | 12 | Phase tests | Run on 25 Nov; all complete. |
 | 13 | Validation includes noisy Tier 1 recordings | The overall median therefore understates quality on clean data. |

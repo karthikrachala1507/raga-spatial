@@ -8,6 +8,7 @@
 import os
 import sys
 
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
@@ -102,3 +103,39 @@ def resample(x, n_out):
     m = n_out // 2 + 1
     s = s[..., :m] if m <= s.shape[-1] else nn.functional.pad(s, (0, m - s.shape[-1]))
     return torch.fft.irfft(s, n=n_out) * (n_out / n)
+
+
+MODEL_SR = 16000                                   # the masks end at 8.3 kHz, so estimates are kept at 16 kHz
+PIECE    = 4                                       # seconds; the model was trained on 4 s and gets worse on longer pieces
+
+
+def load_model(device, path):
+    ck    = torch.load(path, map_location="cpu")
+    model = SW14(ck["categories"], ck["blocks"])
+    left  = model.load_state_dict(ck["model"], strict=False)
+    if left.unexpected_keys:
+        raise ValueError("not an sw14 checkpoint: " + ", ".join(left.unexpected_keys[:3]))
+    return model.to(device).eval()
+
+
+def separate_16k(model, audio, device, batch=2, progress=None):
+    """
+    audio: (2, n) float32 at 44.1 kHz. Returns (stems, n16): the middle (L+R)/2 of every
+    stem at 16 kHz. Pieces of 4 s overlap by half and are cross-faded.
+    """
+    n, size, hop = audio.shape[-1], PIECE * SR, PIECE * SR // 2
+    size16, hop16 = PIECE * MODEL_SR, PIECE * MODEL_SR // 2
+    n16    = int(np.ceil(n * MODEL_SR / SR))
+    starts = list(range(0, n + hop, hop))          # the first piece starts half a piece early
+    padded = np.pad(audio.astype(np.float32), ((0, 0), (hop, hop + size)))
+    window = np.hanning(size16 + 1)[:-1].astype(np.float32)     # halves add up to exactly 1
+    out    = np.zeros((len(model.categories), len(starts) * hop16 + size16), dtype=np.float32)
+    for i in range(0, len(starts), batch):
+        x = torch.from_numpy(np.stack([padded[:, s:s + size] for s in starts[i:i + batch]])).to(device)
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
+            y = resample(model(x).mean(2), size16).cpu().numpy()
+        for j in range(len(x)):
+            out[:, (i + j) * hop16:(i + j) * hop16 + size16] += y[j] * window
+        if progress and i % (10 * batch) == 0:
+            progress("14-stem model: %d%%" % (100 * i // len(starts)))
+    return out[:, hop16:hop16 + n16]

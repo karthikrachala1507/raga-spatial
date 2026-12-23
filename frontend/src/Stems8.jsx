@@ -26,7 +26,7 @@ class StemEngine {
     let done = 0
     await Promise.all(names.map(async (name) => {
       const [stem, moving] = name.split("@")
-      const res = await fetch(`${api}/stem/${jobId}/${stem}${moving ? "?motion=true" : ""}`)
+      const res = await fetch(`${api}/stem/${jobId}/${stem}${moving ? "?motion=true" : ""}`, { cache: "no-store" })
       if (!res.ok) throw new Error("Could not load the " + name + " stem")
       const buffer = await this.ctx.decodeAudioData(await res.arrayBuffer())
       const gain = this.ctx.createGain()
@@ -265,9 +265,8 @@ export default function Stems8View({ api, jobId, result, onTime, motionOn }) {
           <div className="panel-title">Stem mixer</div>
           <div className="panel-sub">
             {result.separation_mode === "hybrid"
-              ? "Vocals from BS-Roformer, instruments from the custom model"
-              : "All stems from the custom model"}
-            {result.model_epoch ? " (epoch " + result.model_epoch + ")" : ""}
+              ? "Vocals from BS-Roformer, instruments from our trained models"
+              : "All stems from our trained models"}
             {result.separation_mode === "pure" && (
               <div className="error-msg">The graphics card was busy, so the weaker voice separation was used.
                 Close other programs that use it and process the song again.</div>
